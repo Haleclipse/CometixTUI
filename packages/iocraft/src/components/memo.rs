@@ -212,13 +212,18 @@ mod tests {
         element!(Text(content: "blit-stable"))
     }
 
+    /// Each key press changes the sibling line, so every tick is a frame that
+    /// is written out while the memo's subtree is restored by blit.
     #[component]
     fn BlitProbeApp(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         let mut system = hooks.use_context_mut::<SystemContext>();
         let mut tick = hooks.use_state(|| 0u8);
-        if tick.get() < 3 {
-            tick += 1;
-        } else {
+        hooks.use_terminal_events(move |event| {
+            if matches!(event, TerminalEvent::Key(key) if key.kind == KeyEventKind::Press) {
+                tick.set(tick.get() + 1);
+            }
+        });
+        if tick.get() >= 3 {
             system.exit();
         }
 
@@ -239,11 +244,22 @@ mod tests {
     fn test_retained_blit_skips_child_draw_when_enabled() {
         crate::render::set_retained_blit_for_tests(Some(true));
         BLIT_PROBE_DRAWS.store(0, Ordering::SeqCst);
-        let canvases: Vec<_> = smol::block_on(
-            element!(BlitProbeApp)
-                .mock_terminal_render_loop(MockTerminalConfig::default())
-                .collect(),
-        );
+        let canvases = smol::block_on(async {
+            let (keys, events) = futures::channel::mpsc::unbounded();
+            let mut app = element!(BlitProbeApp);
+            let mut render_loop =
+                Box::pin(app.mock_terminal_render_loop(MockTerminalConfig::with_events(events)));
+            let mut canvases = Vec::new();
+            while let Some(canvas) = render_loop.next().await {
+                canvases.push(canvas);
+                // One key per frame, so each tick lands in a frame of its own.
+                let _ = keys.unbounded_send(TerminalEvent::Key(KeyEvent::new(
+                    KeyEventKind::Press,
+                    KeyCode::Char('a'),
+                )));
+            }
+            canvases
+        });
         crate::render::set_retained_blit_for_tests(None);
         let frames = canvases.len();
         let draws = BLIT_PROBE_DRAWS.load(Ordering::SeqCst);
@@ -260,6 +276,21 @@ mod tests {
             draws < frames,
             "retained blit should skip child draws after the first frame: draws={draws} frames={frames}"
         );
+        // A blitted row still counts as written, as CC Ink's `blitRegion`
+        // adds its rectangle to the damage: the terminal diff skips rows
+        // unwritten in both frames, so the frame after a blit must see this
+        // row if it turns blank there.
+        for canvas in &canvases {
+            let text = canvas.to_string();
+            let row = text
+                .lines()
+                .position(|line| line.contains("blit-stable"))
+                .expect("every frame keeps the retained row");
+            assert!(
+                canvas.row_written(row),
+                "a blitted row must be marked written: {text:?}"
+            );
+        }
     }
 
     #[derive(Default, Props)]

@@ -917,33 +917,28 @@ async fn test_component_drawer_scroll_hint_requires_full_canvas_width() {
     );
 }
 
+/// CC Ink damages the whole screen on a layout shift because its diff scans
+/// only the damage. The row diff here scans every row either frame wrote, so
+/// the moved content is compared from where it was and where it is, and no
+/// forced-repaint damage is added: it would rewrite rows whose cells match.
 #[apply(test!)]
-async fn test_main_screen_layout_shift_marks_next_canvas_damage() {
+async fn test_main_screen_layout_shift_is_scanned_without_forced_repaint() {
     let canvases: Vec<_> = element!(LayoutShiftComponent)
         .mock_terminal_render_loop(MockTerminalConfig::default())
         .collect()
         .await;
 
     assert_eq!(canvases.len(), 2);
-    assert_eq!(
-        canvases[0].damage_region(),
-        None,
-        "first frame has no previous layout to compare"
-    );
-    assert_eq!(
-        canvases[1].damage_region(),
-        Some(DamageRegion {
-            x: 0,
-            y: 0,
-            width: canvases[1].width(),
-            height: canvases[1].height(),
-        }),
-        "CC Ink applies full-screen damage layout-shift backstop on main-screen too"
-    );
-    assert!(
-        !canvases[1].should_force_full_repaint(),
-        "layout shifts should use damage metadata rather than disabling scroll optimizations"
-    );
+    assert_eq!(canvases[0].to_string(), "top\nbottom\n");
+    assert_eq!(canvases[1].to_string(), "top\nextra\nbottom\n");
+    for canvas in &canvases {
+        assert_eq!(canvas.damage_region(), None, "{canvas}");
+        assert!(!canvas.should_force_full_repaint(), "{canvas}");
+    }
+    // `bottom` moved from row 1 to row 2: both rows are written in the
+    // frame that holds content there, so the diff compares them.
+    assert!(canvases[0].row_written(1));
+    assert!(canvases[1].row_written(1) && canvases[1].row_written(2));
 }
 
 /// A component that updates state rapidly (every poll) until 20 updates have

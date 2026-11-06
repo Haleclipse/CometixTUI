@@ -916,9 +916,11 @@ impl ComponentDrawer<'_> {
                 return false;
             }
         }
-        // Baseline variant: `prev` here is exactly the terminal diff baseline
-        // (the previous committed frame), so the copied rows stay unmarked and
-        // the diff writer can skip their cell scans.
+        // `prev` here is exactly the terminal diff baseline (the previous
+        // committed frame). The copied rows count as written, as CC Ink's
+        // `blitRegion` adds its rectangle to the damage its diff scans
+        // (`ink/screen.ts`), but no forced-repaint damage is added: see
+        // `Canvas::blit_region_from_baseline`.
         self.context
             .canvas
             .blit_region_from_baseline(prev, x, y, width, height);
@@ -1556,24 +1558,6 @@ impl std::ops::DerefMut for LayoutEngine {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LayoutSnapshot {
-    x: i16,
-    y: i16,
-    width: u16,
-    height: u16,
-}
-
-impl LayoutSnapshot {
-    fn shifts_from(self, previous: Self) -> bool {
-        // Width-only changes are not layout shifts for the terminal damage
-        // backstop: the rebuilt canvas diff already catches visible cells and
-        // clean cached blits should not become dirty just because skipped
-        // descendants recomputed a different intrinsic width.
-        self.x != previous.x || self.y != previous.y || self.height != previous.height
-    }
-}
-
 struct Tree<'a> {
     layout_engine: LayoutEngine,
     wrapper_node_id: NodeId,
@@ -1584,7 +1568,6 @@ struct Tree<'a> {
     // One animation clock per tree, provided at the root the way Ink's own
     // root `App` mounts `ClockProvider` (CC `ink/components/App.tsx:219`).
     clock: crate::components::Clock,
-    prev_layout_snapshots: HashMap<NodeId, LayoutSnapshot>,
 }
 
 struct RenderOutput {
@@ -1621,7 +1604,6 @@ impl<'a> Tree<'a> {
             system_context: SystemContext::new(),
             root_view_event_context: crate::components::ViewFocusParentContext::shared_root(),
             clock: crate::components::Clock::new(),
-            prev_layout_snapshots: HashMap::new(),
         }
     }
 
@@ -1797,15 +1779,6 @@ impl<'a> Tree<'a> {
                 .expect("we should be able to set the wrapper style");
         }
 
-        // Read BEFORE compute_layout clears it: if no style, measure function,
-        // child list or explicit mark_dirty touched the tree since the last
-        // frame, the layout output cannot have moved and the whole-tree
-        // layout-shift snapshot below can be skipped.
-        let layout_inputs_dirty = self
-            .layout_engine
-            .dirty(self.wrapper_node_id)
-            .unwrap_or(true);
-
         self.layout_engine
             .compute_layout_with_measure(
                 self.wrapper_node_id,
@@ -1919,14 +1892,6 @@ impl<'a> Tree<'a> {
         }
 
         debug_dump_layout_tree(&self.layout_engine, self.wrapper_node_id);
-        // Whole-tree snapshot walk (every node + a layout-engine lock each)
-        // only runs when some layout input actually changed this frame;
-        // otherwise the previous verdict trivially holds: nothing moved.
-        let layout_shifted = if layout_inputs_dirty {
-            self.update_layout_shift_state()
-        } else {
-            false
-        };
         let layout_duration = layout_start.map_or(Duration::ZERO, |start| start.elapsed());
         let draw_start = profile_enabled.then(std::time::Instant::now);
         let wrapper_layout = self
@@ -1987,7 +1952,12 @@ impl<'a> Tree<'a> {
         if force_full_repaint {
             canvas.force_full_repaint();
         }
-        if invalidate_prev_frame || layout_shifted {
+        // A layout shift adds no damage here. CC Ink damages the whole screen
+        // on one (`ink.tsx`) because its diff scans only the damage; the row
+        // diff here scans every row either frame wrote, which covers wherever
+        // content moved from or to, and iocraft damage would force rewriting
+        // rows whose cells did not change.
+        if invalidate_prev_frame {
             canvas.mark_damage(DamageRegion {
                 x: 0,
                 y: 0,
@@ -2008,39 +1978,6 @@ impl<'a> Tree<'a> {
                 canvas_alloc,
                 settle_rounds: settle_rounds_taken,
             },
-        }
-    }
-
-    fn update_layout_shift_state(&mut self) -> bool {
-        let mut current = HashMap::new();
-        self.collect_layout_snapshots(self.wrapper_node_id, &mut current);
-        let shifted = !self.prev_layout_snapshots.is_empty()
-            && (self.prev_layout_snapshots.len() != current.len()
-                || current.iter().any(|(node_id, snapshot)| {
-                    self.prev_layout_snapshots
-                        .get(node_id)
-                        .is_none_or(|previous| snapshot.shifts_from(*previous))
-                }));
-        self.prev_layout_snapshots = current;
-        shifted
-    }
-
-    fn collect_layout_snapshots(&self, node_id: NodeId, out: &mut HashMap<NodeId, LayoutSnapshot>) {
-        if let Ok(layout) = self.layout_engine.layout(node_id) {
-            out.insert(
-                node_id,
-                LayoutSnapshot {
-                    x: layout.location.x as i16,
-                    y: layout.location.y as i16,
-                    width: layout.size.width as u16,
-                    height: layout.size.height as u16,
-                },
-            );
-        }
-        if let Ok(children) = self.layout_engine.children(node_id) {
-            for child in children {
-                self.collect_layout_snapshots(child, out);
-            }
         }
     }
 

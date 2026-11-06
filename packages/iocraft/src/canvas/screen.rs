@@ -282,12 +282,11 @@ pub struct Canvas {
     pub(super) force_full_repaint: bool,
     pub(super) damage_region: Option<DamageRegion>,
     /// Per-row write tracking for damage-driven terminal diffs. A row is
-    /// marked whenever any mutating entry point touches it; rows copied from
-    /// the diff-baseline frame via the clean blit variant stay unmarked
-    /// (their cells are identical to that baseline by construction). A row
-    /// unmarked in BOTH frames of a diff is provably unchanged, so terminal
-    /// writers can skip its cell scan. Excluded from `PartialEq` (bookkeeping,
-    /// not content).
+    /// marked whenever any mutating entry point touches it, blits included,
+    /// as CC Ink's `blitRegion` adds its rectangle to the damage. An unmarked
+    /// row is therefore blank, and a row unmarked in BOTH frames of a diff is
+    /// blank in both, so terminal writers can skip its cell scan. Excluded
+    /// from `PartialEq` (bookkeeping, not content).
     pub(super) dirty_rows: Vec<bool>,
 }
 
@@ -509,13 +508,17 @@ impl Canvas {
         std::sync::Arc::new(vec![false; width])
     }
 
-    /// Mutable access to a row's overlays, copy-on-write like `cells_row_mut`.
+    /// Mutable access to a row's overlays, copy-on-write like `cells_row_mut`,
+    /// and marked written for the same reason.
     #[inline]
     pub(super) fn overlays_row_mut(&mut self, y: usize) -> &mut Vec<Option<StyleOverlay>> {
+        self.mark_rows_written(y, y + 1);
         std::sync::Arc::make_mut(&mut self.overlays[y])
     }
 
-    /// Mutable access to a row's no-select flags, copy-on-write like `cells_row_mut`.
+    /// Mutable access to a row's no-select flags, copy-on-write like
+    /// `cells_row_mut`. Not marked written: no-select is selection metadata
+    /// the terminal diff never reads.
     #[inline]
     pub(super) fn no_select_row_mut(&mut self, y: usize) -> &mut Vec<bool> {
         std::sync::Arc::make_mut(&mut self.no_select[y])
@@ -523,10 +526,19 @@ impl Canvas {
 
     /// Mutable access to a row's cells, copy-on-write. Shared rows (blank
     /// template, full-row blits, canvas clones) are deep-copied here, exactly
-    /// once, when first written.
+    /// once, when first written. The row is marked written here rather than
+    /// by each caller, so "an unmarked row is blank" holds by construction.
     #[inline]
     pub(super) fn cells_row_mut(&mut self, y: usize) -> &mut Vec<CanvasCell> {
+        self.mark_rows_written(y, y + 1);
         std::sync::Arc::make_mut(&mut self.cells[y])
+    }
+
+    /// Whether row `y` renders nothing: no visible cell and no visible
+    /// overlay. A row unmarked by `row_written` is blank (debug-checked by
+    /// the terminal diff when it skips one).
+    pub(crate) fn row_is_blank(&self, y: usize) -> bool {
+        self.row(y).is_none_or(<[CanvasCell]>::is_empty)
     }
 
     /// Marks a rectangular region as excluded from fullscreen text selection.
@@ -1149,17 +1161,20 @@ impl Canvas {
         width: usize,
         height: usize,
     ) {
-        self.mark_rows_written(y, y.saturating_add(height));
-        self.blit_region_from_unmarked(src, x, y, width, height);
+        self.blit_cells(src, x, y, width, height, true);
     }
 
-    /// [`Self::blit_region_from`] without marking the rows written.
+    /// [`Self::blit_region_from`] for a copy out of the terminal diff
+    /// baseline (the previous committed frame) at the same coordinates: the
+    /// retained blit.
     ///
-    /// ONLY valid when `src` is the terminal diff baseline (the previous
-    /// committed frame): the copied rows are then identical to that baseline
-    /// by construction, so leaving them unmarked lets the diff writer skip
-    /// them. Copying from any other canvas through this variant would hide
-    /// real changes from the terminal.
+    /// The rows count as written, like any blit: CC Ink's `blitRegion` adds
+    /// its rectangle to the damage its diff scans, and a row restored with
+    /// content here can turn blank in the next frame without anything drawing
+    /// it. No forced-repaint damage is added, though — iocraft's damage region
+    /// makes the diff rewrite a row even when its cells match, and these cells
+    /// match what the terminal already shows. A full-width row shares the
+    /// baseline row, so the diff settles it with a pointer check.
     pub(crate) fn blit_region_from_baseline(
         &mut self,
         src: &Canvas,
@@ -1168,16 +1183,17 @@ impl Canvas {
         width: usize,
         height: usize,
     ) {
-        self.blit_region_from_unmarked(src, x, y, width, height);
+        self.blit_cells(src, x, y, width, height, false);
     }
 
-    fn blit_region_from_unmarked(
+    fn blit_cells(
         &mut self,
         src: &Canvas,
         x: usize,
         y: usize,
         width: usize,
         height: usize,
+        mark_damage: bool,
     ) {
         if width == 0 || height == 0 || x >= self.width || x >= src.width {
             return;
@@ -1191,6 +1207,8 @@ impl Canvas {
             return;
         }
 
+        // The full-row branch assigns rows directly, past `cells_row_mut`.
+        self.mark_rows_written(y, max_y);
         let full_row = x == 0 && max_x >= self.width && max_x >= src.width;
         for row in y..max_y {
             if full_row {
@@ -1227,12 +1245,14 @@ impl Canvas {
             }
         }
 
-        self.mark_damage(DamageRegion {
-            x,
-            y,
-            width: damage_width,
-            height: max_y - y,
-        });
+        if mark_damage {
+            self.mark_damage(DamageRegion {
+                x,
+                y,
+                width: damage_width,
+                height: max_y - y,
+            });
+        }
     }
 
     /// Copies a rectangular region while skipping rows covered by absolute clears.
@@ -2049,8 +2069,21 @@ impl Canvas {
     /// here, cursor movement would leave stale inverted cells on screen.
     pub(crate) fn row_eq(&self, other: &Self, y: usize) -> bool {
         self.width == other.width
-            && self.row(y) == other.row(y)
-            && self.overlay_row(y) == other.overlay_row(y)
+            && (self.shares_row(other, y)
+                || (self.row(y) == other.row(y) && self.overlay_row(y) == other.overlay_row(y)))
+    }
+
+    /// Whether row `y` is the same allocation in both canvases (cells and
+    /// overlays): a full-width blit shares the source row, so a row a frame
+    /// restored from its baseline compares equal without a cell scan.
+    fn shares_row(&self, other: &Self, y: usize) -> bool {
+        matches!(
+            (self.cells.get(y), other.cells.get(y)),
+            (Some(left), Some(right)) if std::sync::Arc::ptr_eq(left, right)
+        ) && matches!(
+            (self.overlays.get(y), other.overlays.get(y)),
+            (Some(left), Some(right)) if std::sync::Arc::ptr_eq(left, right)
+        )
     }
 
     fn row_damage_start(&self, y: usize) -> Option<usize> {
@@ -2061,12 +2094,16 @@ impl Canvas {
         Some(region.x.min(self.width))
     }
 
-    fn cell_for_diff(&self, y: usize, x: usize) -> CanvasCell {
+    /// The cell at `(x, y)`, or a blank one past the row's end. Borrowed: the
+    /// diff compares every cell of every scanned row, and a `CanvasCell`
+    /// carries heap fields, so cloning both sides per cell is not free.
+    fn cell_for_diff(&self, y: usize, x: usize) -> &CanvasCell {
+        static BLANK: std::sync::LazyLock<CanvasCell> =
+            std::sync::LazyLock::new(CanvasCell::default);
         self.cells
             .get(y)
             .and_then(|row| row.get(x))
-            .cloned()
-            .unwrap_or_default()
+            .unwrap_or(&BLANK)
     }
 
     fn overlay_for_diff(&self, y: usize, x: usize) -> Option<StyleOverlay> {
@@ -2102,14 +2139,18 @@ impl Canvas {
             .flatten()
             .min();
 
-        let max_len = self
-            .row(y)
-            .map_or(0, <[CanvasCell]>::len)
-            .max(other.row(y).map_or(0, <[CanvasCell]>::len));
-        let diff_start = (0..max_len).find(|&x| {
-            self.cell_for_diff(y, x) != other.cell_for_diff(y, x)
-                || self.overlay_for_diff(y, x) != other.overlay_for_diff(y, x)
-        });
+        let diff_start = if self.shares_row(other, y) {
+            None
+        } else {
+            let max_len = self
+                .row(y)
+                .map_or(0, <[CanvasCell]>::len)
+                .max(other.row(y).map_or(0, <[CanvasCell]>::len));
+            (0..max_len).find(|&x| {
+                self.cell_for_diff(y, x) != other.cell_for_diff(y, x)
+                    || self.overlay_for_diff(y, x) != other.overlay_for_diff(y, x)
+            })
+        };
 
         let mut start = match (damage_start, diff_start) {
             (Some(a), Some(b)) => a.min(b),

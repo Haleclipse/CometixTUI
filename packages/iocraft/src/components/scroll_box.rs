@@ -310,10 +310,16 @@ mod tests {
         );
     }
 
+    /// Exits once the drain has shown a pending delta and settled with the
+    /// viewport moved, like `ScrollBoxImperativeDrainProbe`: a frame is only
+    /// written when the canvas changes, so a fixed frame count would wait
+    /// forever once the drain settles.
     #[component]
     fn FastScrollBoxProbe(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+        let mut system = hooks.use_context_mut::<SystemContext>();
         let mut handle = hooks.use_ref_default::<ScrollBoxHandle>();
         let mut did_queue = hooks.use_state(|| false);
+        let mut saw_pending = hooks.use_state(|| false);
         let mut ticks = hooks.use_state(|| 0usize);
 
         hooks.use_interval(
@@ -332,6 +338,12 @@ mod tests {
             let handle = handle.read();
             (handle.get_scroll_top(), handle.get_pending_delta())
         };
+        if pending != 0 && !saw_pending.get() {
+            saw_pending.set(true);
+        }
+        if saw_pending.get() && pending == 0 && top > 0 {
+            system.exit();
+        }
         let lines = (0..80)
             .map(|i| format!("Fast {i:02}"))
             .collect::<Vec<_>>()
@@ -354,7 +366,6 @@ mod tests {
         let canvases: Vec<_> = smol::block_on(
             element!(FastScrollBoxProbe)
                 .mock_terminal_render_loop(MockTerminalConfig::with_events(stream::iter(vec![])))
-                .take(12)
                 .collect(),
         );
         let outputs = canvases

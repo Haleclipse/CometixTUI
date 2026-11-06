@@ -1029,6 +1029,97 @@ fn assert_inline_full_reset(diff: &[u8], context: &str) {
     );
 }
 
+/// A row the previous frame took from its own baseline (a retained blit)
+/// holds content. When the next frame leaves that row untouched, so blank,
+/// the diff must still clear it. CC Ink counts a blit as damage
+/// (`ink/screen.ts` `blitRegion`) and diffs the union of both frames'
+/// damage, so it scans that row; the retained blit marks its rows written
+/// for the same reason.
+#[test]
+fn test_inline_diff_clears_a_row_the_previous_frame_blitted() {
+    let style = CanvasTextStyle::default();
+    // Frame 0 draws three rows.
+    let mut frame0 = Canvas::new(10, 3);
+    frame0
+        .subview_mut(0, 0, 0, 0, 10, 3)
+        .set_text(0, 0, "user", style);
+    frame0
+        .subview_mut(0, 0, 0, 0, 10, 3)
+        .set_text(0, 1, "error", style);
+    frame0
+        .subview_mut(0, 0, 0, 0, 10, 3)
+        .set_text(0, 2, "retry", style);
+    // Frame 1 restores all of them from frame 0, as a retained subtree does
+    // while only something elsewhere (a spinner) changes.
+    let mut frame1 = Canvas::new(10, 3);
+    frame1.blit_region_from_baseline(&frame0, 0, 0, 10, 3);
+    // Frame 2 removes the error row: its line becomes the blank margin above
+    // the reply, which nothing draws.
+    let mut frame2 = Canvas::new(10, 3);
+    frame2
+        .subview_mut(0, 0, 0, 0, 10, 3)
+        .set_text(0, 0, "user", style);
+    frame2
+        .subview_mut(0, 0, 0, 0, 10, 3)
+        .set_text(0, 2, "reply", style);
+
+    // The skip is what this is about: run it even under
+    // `IOCRAFT_DISABLE=damage-skip`.
+    super::backend::set_damage_skip_for_tests(Some(true));
+    let (dest, buf) = new_test_writer();
+    let mut term = new_inline_term_with_size(dest, 0, (10, 5));
+    term.write_canvas(None, &frame0).unwrap();
+    term.write_canvas(Some(&frame0), &frame1).unwrap();
+    term.write_canvas(Some(&frame1), &frame2).unwrap();
+    super::backend::set_damage_skip_for_tests(None);
+
+    let mut vt = avt::Vt::new(10, 5);
+    vt.feed_str(&String::from_utf8(buf.lock().unwrap().clone()).unwrap());
+    assert_eq!(vt.line(0).text(), "user      ");
+    assert_eq!(
+        vt.line(1).text(),
+        "          ",
+        "the row frame 1 blitted must not survive as a leftover"
+    );
+    assert_eq!(vt.line(2).text(), "reply     ");
+}
+
+/// The retained blit restores exactly what the terminal shows, so in the
+/// steady state (a blitted frame after a blitted frame) the diff compares
+/// those rows and writes nothing for them: being scanned is not being
+/// repainted. The diff right after the first write (`write_canvas(None, …)`)
+/// is a full rewrite by design, so the frame checked is the third.
+#[test]
+fn test_inline_diff_writes_nothing_for_rows_a_retained_blit_restored() {
+    let style = CanvasTextStyle::default();
+    let mut frame0 = Canvas::new(10, 3);
+    for (row, text) in ["user", "error", "retry"].into_iter().enumerate() {
+        frame0
+            .subview_mut(0, 0, 0, 0, 10, 3)
+            .set_text(0, row as isize, text, style);
+    }
+    let mut frame1 = Canvas::new(10, 3);
+    frame1.blit_region_from_baseline(&frame0, 0, 0, 10, 3);
+    let mut frame2 = Canvas::new(10, 3);
+    frame2.blit_region_from_baseline(&frame1, 0, 0, 10, 3);
+    assert!((0..3).all(|row| frame2.row_written(row)));
+
+    let (dest, buf) = new_test_writer();
+    let mut term = new_inline_term_with_size(dest, 0, (10, 5));
+    term.write_canvas(None, &frame0).unwrap();
+    term.write_canvas(Some(&frame0), &frame1).unwrap();
+    buf.lock().unwrap().clear();
+    term.write_canvas(Some(&frame1), &frame2).unwrap();
+
+    let diff = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(
+        ["user", "error", "retry"]
+            .iter()
+            .all(|text| !diff.contains(text)),
+        "a restored row must not be rewritten: {diff:?}"
+    );
+}
+
 #[test]
 fn test_inline_pending_wrap_resolved_before_next_frame_relative_move() {
     let style = CanvasTextStyle::default();

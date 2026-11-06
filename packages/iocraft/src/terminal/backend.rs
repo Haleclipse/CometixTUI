@@ -322,7 +322,33 @@ static INSTALL_PANIC_HOOK: std::sync::Once = std::sync::Once::new();
 // `IOCRAFT_DISABLE=damage-skip` to force full per-row scans when bisecting
 // stale-output artifacts.
 fn damage_skip_enabled() -> bool {
+    #[cfg(test)]
+    {
+        match DAMAGE_SKIP_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+    }
     !crate::debug_env::disabled().damage_skip
+}
+
+/// 0 = no override, 1 = forced off, 2 = forced on, as the retained-blit gate:
+/// a test that is about the skip must run it even under
+/// `IOCRAFT_DISABLE=damage-skip`.
+#[cfg(test)]
+static DAMAGE_SKIP_TEST_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_damage_skip_for_tests(enabled: Option<bool>) {
+    DAMAGE_SKIP_TEST_OVERRIDE.store(
+        match enabled {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 fn restore_terminal_for_panic() {
@@ -979,18 +1005,23 @@ impl TerminalImpl for StdTerminal<'_> {
         let mut current_y = prev_height.saturating_sub(1);
 
         for y in 0..max_height {
-            // Damage skip: a row unwritten in BOTH frames is provably
-            // unchanged — untouched rows are default-blank, and baseline-blit
-            // rows equal the previous frame by construction — so the per-cell
-            // scan below cannot find a change there. On a large resumed
-            // session this collapses the scan from O(canvas rows) to
-            // O(written rows).
+            // Damage skip: a row unwritten in BOTH frames is blank in both —
+            // every write marks its row, blits included — so the per-cell
+            // scan below cannot find a change there. CC Ink diffs the union
+            // of both frames' damage rectangles (`ink/screen.ts` `diffEach`);
+            // the written rows of both frames are the same idea per row, a
+            // subset of Ink's bounding rectangles. On a large resumed session
+            // it collapses the scan from O(canvas rows) to O(written rows).
             if damage_skip_enabled()
                 && y < new_height
                 && y < prev_height
                 && !canvas.row_written(y)
                 && !prev.row_written(y)
             {
+                debug_assert!(
+                    canvas.row_is_blank(y) && prev.row_is_blank(y),
+                    "row {y} is unwritten in both frames but not blank in both"
+                );
                 continue;
             }
             let Some(mut start_col) = prev.row_change_start(canvas, y) else {
