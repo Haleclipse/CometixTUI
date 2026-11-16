@@ -201,95 +201,111 @@ fn advance_terminal_column(col: u16, text: &str, terminal_width: Option<usize>) 
 }
 
 impl UseOutputState {
-    fn exec(&mut self, updater: &mut ComponentUpdater) {
-        if self.queue.is_empty() {
-            return;
-        }
+    /// Queues `message` and returns the waker to fire. Callers wake it only
+    /// after releasing the lock: waking runs code that may print through
+    /// these same handles.
+    fn push(&mut self, message: Message) -> Option<Waker> {
+        self.queue.push(message);
+        self.waker.take()
+    }
+}
 
-        // Check if we have a terminal - if not, messages stay queued
-        if updater.terminal_mut().is_none() {
-            return;
-        }
+/// Queues `message`, waking the owning component once the lock is released.
+fn queue_message(state: &Mutex<UseOutputState>, message: Message) {
+    let waker = state.lock().unwrap().push(message);
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
 
-        let has_visible_output = self.queue.iter().any(Message::affects_visible_output);
-        if has_visible_output {
-            updater.clear_terminal_output();
-        }
-        let terminal = updater.terminal_mut().unwrap();
-        let terminal_width = terminal.size().map(|(width, _)| width as usize);
+/// Writes `queue` above the rendered output and returns the column the
+/// output left the cursor at (see `UseOutputState::appended_newline`). Runs
+/// without the queue lock: terminal writes and the acknowledgements they
+/// send can run code that prints through these same handles.
+fn write_queued(
+    queue: Vec<Message>,
+    mut appended_newline: Option<u16>,
+    updater: &mut ComponentUpdater,
+) -> Option<u16> {
+    let has_visible_output = queue.iter().any(Message::affects_visible_output);
+    if has_visible_output {
+        updater.clear_terminal_output();
+    }
+    let terminal = updater.terminal_mut().unwrap();
+    let terminal_width = terminal.size().map(|(width, _)| width as usize);
 
-        if has_visible_output {
-            if let Some(col) = self.appended_newline {
-                let _ = terminal
-                    .render_output()
-                    .queue(cursor::MoveUp(1))
-                    .and_then(|w| w.queue(cursor::MoveRight(col)));
+    if has_visible_output {
+        if let Some(col) = appended_newline {
+            let _ = terminal
+                .render_output()
+                .queue(cursor::MoveUp(1))
+                .and_then(|w| w.queue(cursor::MoveRight(col)));
+        }
+        // Flush render output to ensure escape sequences are sent before any
+        // cross-stream writes (e.g., stdout messages when rendering to stderr).
+        let _ = terminal.render_output().flush();
+    }
+
+    // Track the virtual cursor column ourselves instead of querying the
+    // terminal. Crossterm's cursor::position() races with EventStream's
+    // raw-mode stdin reader and can fail or steal bytes; when that happens
+    // no extra newline is emitted and the next canvas frame is painted on
+    // the same row as the progress output (visible tearing in kitty).
+    let mut output_col = appended_newline.unwrap_or(0);
+
+    for msg in queue {
+        match msg {
+            Message::Stdout(msg) => {
+                let mut formatted = normalize_terminal_newlines(&msg).into_owned();
+                formatted.push_str("\r\n");
+                let _ = terminal.stdout().write_all(formatted.as_bytes());
+                output_col = 0;
             }
-            // Flush render output to ensure escape sequences are sent before any
-            // cross-stream writes (e.g., stdout messages when rendering to stderr).
-            let _ = terminal.render_output().flush();
-        }
-
-        // Track the virtual cursor column ourselves instead of querying the
-        // terminal. Crossterm's cursor::position() races with EventStream's
-        // raw-mode stdin reader and can fail or steal bytes; when that happens
-        // no extra newline is emitted and the next canvas frame is painted on
-        // the same row as the progress output (visible tearing in kitty).
-        let mut output_col = self.appended_newline.unwrap_or(0);
-
-        for msg in self.queue.drain(..) {
-            match msg {
-                Message::Stdout(msg) => {
-                    let mut formatted = normalize_terminal_newlines(&msg).into_owned();
-                    formatted.push_str("\r\n");
-                    let _ = terminal.stdout().write_all(formatted.as_bytes());
-                    output_col = 0;
-                }
-                Message::StdoutNoNewline(msg) => {
-                    let formatted = normalize_terminal_newlines(&msg);
-                    let _ = terminal.stdout().write_all(formatted.as_bytes());
-                    output_col = advance_terminal_column(output_col, &msg, terminal_width);
-                }
-                Message::StdoutClipboard(msg, multiplexer) => {
-                    let _ = terminal.set_clipboard_with_multiplexer(&msg, multiplexer);
-                }
-                Message::StdoutControl(sequence) => {
-                    let _ = terminal.write_control_sequence(&sequence);
-                }
-                Message::StdoutControlAcknowledged(sequence, sender) => {
-                    let result = terminal.write_control_sequence(&sequence);
-                    let _ = sender.send(result);
-                }
-                Message::Stderr(msg) => {
-                    let mut formatted = normalize_terminal_newlines(&msg).into_owned();
-                    formatted.push_str("\r\n");
-                    let _ = terminal.stderr().write_all(formatted.as_bytes());
-                    output_col = 0;
-                }
-                Message::StderrNoNewline(msg) => {
-                    let formatted = normalize_terminal_newlines(&msg);
-                    let _ = terminal.stderr().write_all(formatted.as_bytes());
-                    output_col = advance_terminal_column(output_col, &msg, terminal_width);
-                }
+            Message::StdoutNoNewline(msg) => {
+                let formatted = normalize_terminal_newlines(&msg);
+                let _ = terminal.stdout().write_all(formatted.as_bytes());
+                output_col = advance_terminal_column(output_col, &msg, terminal_width);
             }
-        }
-
-        if has_visible_output {
-            // Flush stdout and stderr so the terminal processes all written
-            // bytes before we append the trailing newline.
-            let _ = terminal.stdout().flush();
-            let _ = terminal.stderr().flush();
-            if output_col > 0 {
-                self.appended_newline = match terminal_width {
-                    Some(width) if output_col as usize >= width => None,
-                    _ => Some(output_col),
-                };
-                let _ = terminal.render_output().write_all(b"\r\n");
-            } else {
-                self.appended_newline = None;
+            Message::StdoutClipboard(msg, multiplexer) => {
+                let _ = terminal.set_clipboard_with_multiplexer(&msg, multiplexer);
+            }
+            Message::StdoutControl(sequence) => {
+                let _ = terminal.write_control_sequence(&sequence);
+            }
+            Message::StdoutControlAcknowledged(sequence, sender) => {
+                let result = terminal.write_control_sequence(&sequence);
+                let _ = sender.send(result);
+            }
+            Message::Stderr(msg) => {
+                let mut formatted = normalize_terminal_newlines(&msg).into_owned();
+                formatted.push_str("\r\n");
+                let _ = terminal.stderr().write_all(formatted.as_bytes());
+                output_col = 0;
+            }
+            Message::StderrNoNewline(msg) => {
+                let formatted = normalize_terminal_newlines(&msg);
+                let _ = terminal.stderr().write_all(formatted.as_bytes());
+                output_col = advance_terminal_column(output_col, &msg, terminal_width);
             }
         }
     }
+
+    if has_visible_output {
+        // Flush stdout and stderr so the terminal processes all written
+        // bytes before we append the trailing newline.
+        let _ = terminal.stdout().flush();
+        let _ = terminal.stderr().flush();
+        if output_col > 0 {
+            appended_newline = match terminal_width {
+                Some(width) if output_col as usize >= width => None,
+                _ => Some(output_col),
+            };
+            let _ = terminal.render_output().write_all(b"\r\n");
+        } else {
+            appended_newline = None;
+        }
+    }
+    appended_newline
 }
 
 /// A handle to write to stdout, obtained from [`UseOutput::use_output`].
@@ -343,14 +359,16 @@ impl StdoutHandle {
         sequence: String,
     ) -> BoxFuture<'static, io::Result<()>> {
         let (sender, receiver) = oneshot::channel();
-        let mut state = self.state.lock().unwrap();
-        if !state.closed {
-            state
-                .queue
-                .push(Message::StdoutControlAcknowledged(sequence, sender));
-            if let Some(waker) = state.waker.take() {
-                waker.wake();
+        let waker = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                None
+            } else {
+                state.push(Message::StdoutControlAcknowledged(sequence, sender))
             }
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
         Box::pin(async move {
             receiver.await.unwrap_or_else(|_| {
@@ -365,11 +383,7 @@ impl StdoutHandle {
     /// Queues a message to be written asynchronously to stdout, above the rendered component
     /// output.
     pub fn println<S: ToString>(&self, msg: S) {
-        let mut state = self.state.lock().unwrap();
-        state.queue.push(Message::Stdout(msg.to_string()));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(&self.state, Message::Stdout(msg.to_string()));
     }
 
     /// Queues a message to be written asynchronously to stdout without a newline, above the
@@ -379,11 +393,7 @@ impl StdoutHandle {
         if msg.is_empty() {
             return;
         }
-        let mut state = self.state.lock().unwrap();
-        state.queue.push(Message::StdoutNoNewline(msg));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(&self.state, Message::StdoutNoNewline(msg));
     }
 
     /// Queues a raw terminal control sequence to stdout.
@@ -396,11 +406,7 @@ impl StdoutHandle {
         if sequence.is_empty() {
             return;
         }
-        let mut state = self.state.lock().unwrap();
-        state.queue.push(Message::StdoutControl(sequence));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(&self.state, Message::StdoutControl(sequence));
     }
 
     /// Queues an OSC 52 clipboard write to stdout.
@@ -428,13 +434,10 @@ impl StdoutHandle {
         text: S,
         multiplexer: ClipboardMultiplexer,
     ) {
-        let mut state = self.state.lock().unwrap();
-        state
-            .queue
-            .push(Message::StdoutClipboard(text.to_string(), multiplexer));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(
+            &self.state,
+            Message::StdoutClipboard(text.to_string(), multiplexer),
+        );
     }
 
     /// Copies a fullscreen [`SelectionState`] from a [`Canvas`] to the terminal
@@ -551,11 +554,7 @@ impl StderrHandle {
     /// Queues a message to be written asynchronously to stderr, above the rendered component
     /// output.
     pub fn println<S: ToString>(&self, msg: S) {
-        let mut state = self.state.lock().unwrap();
-        state.queue.push(Message::Stderr(msg.to_string()));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(&self.state, Message::Stderr(msg.to_string()));
     }
 
     /// Queues a message to be written asynchronously to stderr without a newline, above the
@@ -565,11 +564,7 @@ impl StderrHandle {
         if msg.is_empty() {
             return;
         }
-        let mut state = self.state.lock().unwrap();
-        state.queue.push(Message::StderrNoNewline(msg));
-        if let Some(waker) = state.waker.take() {
-            waker.wake();
-        }
+        queue_message(&self.state, Message::StderrNoNewline(msg));
     }
 }
 
@@ -581,9 +576,14 @@ struct UseOutputImpl {
 
 impl Drop for UseOutputImpl {
     fn drop(&mut self) {
-        let mut state = self.state.lock().unwrap();
-        state.closed = true;
-        state.queue.clear();
+        let queue = {
+            let mut state = self.state.lock().unwrap();
+            state.closed = true;
+            std::mem::take(&mut state.queue)
+        };
+        // Dropping an acknowledgement sender wakes its waiter, which may
+        // print through a surviving handle; the lock must be free by then.
+        drop(queue);
     }
 }
 
@@ -607,8 +607,18 @@ impl Hook for UseOutputImpl {
     // left anything queued by a later hook for the next pass, and the render
     // loop exits before that pass when the same render called `exit()`.
     fn post_component_effects(&mut self, updater: &mut ComponentUpdater) {
-        let mut state = self.state.lock().unwrap();
-        state.exec(updater);
+        let (queue, appended_newline) = {
+            let mut state = self.state.lock().unwrap();
+            // Without a terminal the messages stay queued.
+            if state.queue.is_empty() || updater.terminal_mut().is_none() {
+                return;
+            }
+            (std::mem::take(&mut state.queue), state.appended_newline)
+        };
+        // Only this hook reads or writes `appended_newline`; the handles only
+        // append to the queue, so it can be carried across the unlocked write.
+        let appended_newline = write_queued(queue, appended_newline, updater);
+        self.state.lock().unwrap().appended_newline = appended_newline;
     }
 }
 
@@ -1165,5 +1175,146 @@ mod tests {
         .stdout(output)
         .await
         .unwrap();
+    }
+
+    // Upstream #279: formatting a message and waking the component both run
+    // user code, which may print through these same handles.
+    #[test]
+    fn test_formatting_and_waking_can_enqueue_output() {
+        struct NestedMessage(StderrHandle);
+        impl std::fmt::Display for NestedMessage {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.println("inner");
+                f.write_str("outer")
+            }
+        }
+        struct WriteOnWake(StdoutHandle);
+        impl std::task::Wake for WriteOnWake {
+            fn wake(self: Arc<Self>) {
+                self.0.println("wake");
+            }
+        }
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut output = UseOutputImpl::default();
+            let stdout = output.use_stdout();
+            let stderr = output.use_stderr();
+            output.state.lock().unwrap().waker =
+                Some(Waker::from(Arc::new(WriteOnWake(stdout.clone()))));
+            stdout.println(NestedMessage(stderr));
+            let messages: Vec<_> = output
+                .state
+                .lock()
+                .unwrap()
+                .queue
+                .iter()
+                .map(|message| match message {
+                    Message::Stdout(text) => (false, text.clone()),
+                    Message::Stderr(text) => (true, text.clone()),
+                    _ => unreachable!("only println was used"),
+                })
+                .collect();
+            sender.send(messages).unwrap();
+        });
+        assert_eq!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("reentrant output must not deadlock"),
+            vec![
+                (true, "inner".to_string()),
+                (false, "wake".to_string()),
+                (false, "outer".to_string()),
+            ]
+        );
+        worker.join().unwrap();
+    }
+
+    /// Prints through the output handle when woken.
+    struct PrintOnWake(StdoutHandle, Arc<std::sync::atomic::AtomicBool>);
+
+    impl std::task::Wake for PrintOnWake {
+        fn wake(self: Arc<Self>) {
+            self.0.println("woken");
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default, Props)]
+    struct AckWakePrinterProps {
+        woken: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[component]
+    fn AckWakePrinter(
+        mut hooks: Hooks,
+        props: &AckWakePrinterProps,
+    ) -> impl Into<AnyElement<'static>> {
+        let (stdout, _) = hooks.use_output();
+        let mut system = hooks.use_context_mut::<SystemContext>();
+        let pending =
+            hooks.use_const(|| Arc::new(Mutex::new(None::<BoxFuture<'static, io::Result<()>>>)));
+        let mut slot = pending.lock().unwrap();
+        if slot.is_none() {
+            let mut ack = stdout.write_control_sequence_and_wait("\x1b]0;t\x07");
+            let waker = Waker::from(Arc::new(PrintOnWake(stdout.clone(), props.woken.clone())));
+            let _ = ack
+                .as_mut()
+                .poll(&mut core::task::Context::from_waker(&waker));
+            *slot = Some(ack);
+        }
+        system.exit();
+        element!(Text(content: "ack"))
+    }
+
+    // The acknowledgement is sent while the queue is being written, and sending
+    // it wakes the waiter synchronously; a waiter that prints re-enters the
+    // queue from inside the write.
+    #[test]
+    fn test_writing_output_can_reenter_through_a_woken_waiter() {
+        let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn({
+            let woken = woken.clone();
+            move || {
+                smol::block_on(
+                    element!(AckWakePrinter(woken))
+                        .mock_terminal_render_loop(MockTerminalConfig::default())
+                        .collect::<Vec<_>>(),
+                );
+                sender.send(()).unwrap();
+            }
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("printing from inside the output write must not deadlock");
+        worker.join().unwrap();
+        assert!(woken.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    // Unmounting drops the queued acknowledgement senders, which wakes their
+    // waiters as cancelled; a waiter may print through a surviving handle.
+    #[test]
+    fn test_unmount_cancels_waiters_outside_the_lock() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut output = UseOutputImpl::default();
+            let stdout = output.use_stdout();
+            let mut ack = stdout.write_control_sequence_and_wait("\x1b]0;t\x07");
+            let waker = Waker::from(Arc::new(PrintOnWake(stdout.clone(), woken.clone())));
+            let _ = ack
+                .as_mut()
+                .poll(&mut core::task::Context::from_waker(&waker));
+            drop(output);
+            sender.send(woken.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("cancelling a waiter on unmount must not deadlock"),
+            "the waiter was woken as cancelled"
+        );
+        worker.join().unwrap();
     }
 }
