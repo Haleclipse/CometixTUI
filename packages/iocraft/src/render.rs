@@ -1026,6 +1026,10 @@ impl ComponentDrawer<'_> {
         self.node_position
     }
 
+    pub(crate) fn clip_rect(&self) -> Rect<u16> {
+        self.clip_rect
+    }
+
     /// Requests that this frame be fully repainted even if the produced canvas
     /// is otherwise identical to the previous frame. Use this as a one-shot
     /// recovery path when previously rendered terminal cells may be contaminated
