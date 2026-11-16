@@ -35,6 +35,17 @@ use taffy::{
     TaffyTree,
 };
 
+/// Maps to: CC `ink/styles.ts:406-418` `applyPositionStyles` — a box is
+/// `absolute`, or `relative` for anything else. Taffy's default is `static`,
+/// which ignores insets and is no containing block, a position CC's boxes
+/// never have. Every style reaches the layout engine through here.
+fn apply_position_styles(mut style: Style) -> Style {
+    if style.position != Position::Absolute {
+        style.position = Position::Relative;
+    }
+    style
+}
+
 pub(crate) struct UpdateContext<'a, 'w> {
     terminal: Option<&'a mut Terminal<'w>>,
     layout_engine: &'a mut LayoutEngine,
@@ -530,6 +541,7 @@ impl<'a, 'b, 'c, 'w> ComponentUpdater<'a, 'b, 'c, 'w> {
 
     /// Sets the layout style of the current component.
     pub fn set_layout_style(&mut self, layout_style: taffy::style::Style) {
+        let layout_style = apply_position_styles(layout_style);
         self.context.layout_invalidations.set_style += 1;
         // The measure function receives the style, so memoized results
         // may not survive a style change.
@@ -552,6 +564,7 @@ impl<'a, 'b, 'c, 'w> ComponentUpdater<'a, 'b, 'c, 'w> {
     /// style value should not dirty layout or wake Taffy recomputation.
     /// Returns `true` when the style was changed.
     pub fn set_layout_style_if_changed(&mut self, layout_style: taffy::style::Style) -> bool {
+        let layout_style = apply_position_styles(layout_style);
         if self
             .context
             .layout_engine
@@ -719,7 +732,7 @@ impl<'a, 'b, 'c, 'w> ComponentUpdater<'a, 'b, 'c, 'w> {
                                     .context
                                     .layout_engine
                                     .new_leaf_with_context(
-                                        Style::default(),
+                                        apply_position_styles(Style::default()),
                                         LayoutEngineNodeContext::for_component(
                                             child.helper().component_type_name(),
                                         ),
@@ -1582,12 +1595,12 @@ impl<'a> Tree<'a> {
         let mut layout_engine = LayoutEngine::new();
         let root_node_id = layout_engine
             .new_leaf_with_context(
-                Style::default(),
+                apply_position_styles(Style::default()),
                 LayoutEngineNodeContext::for_component(helper.component_type_name()),
             )
             .expect("we should be able to add the root");
         let wrapper_node_id = layout_engine
-            .new_with_children(Style::default(), &[root_node_id])
+            .new_with_children(apply_position_styles(Style::default()), &[root_node_id])
             .expect("we should be able to add the root");
         Self {
             layout_engine,
@@ -1754,7 +1767,7 @@ impl<'a> Tree<'a> {
                 .set_children(self.wrapper_node_id, &wrapper_child_node_ids)
                 .expect("we should be able to set the children");
         }
-        let mut wrapper_style = Style::default();
+        let mut wrapper_style = apply_position_styles(Style::default());
         if let Some(max_width) = max_width {
             // Mirror CC Ink's root layout contract: when rendering to a
             // terminal, the root is laid out against the terminal columns, so

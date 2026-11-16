@@ -668,10 +668,11 @@ impl From<LayoutStyle> for Style {
             flex_basis: s.flex_basis.into(),
             flex_grow: s.flex_grow,
             flex_shrink: s.flex_shrink.unwrap_or(1.0),
-            align_items: s.align_items,
+            // Unset alignments are taffy's `normal` keyword.
+            align_items: s.align_items.unwrap_or(AlignItems::NORMAL),
             align_self: s.align_self,
-            align_content: s.align_content,
-            justify_content: s.justify_content,
+            align_content: s.align_content.unwrap_or(AlignContent::NORMAL),
+            justify_content: s.justify_content.unwrap_or(JustifyContent::NORMAL),
             ..Default::default()
         }
     }

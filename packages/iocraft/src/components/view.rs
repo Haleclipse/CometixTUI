@@ -2730,6 +2730,24 @@ mod tests {
         );
     }
 
+    /// CC Ink positions a box `absolute` or `relative` (`styles.ts:409-411`).
+    /// A View that sets no position is relative, so its insets move it;
+    /// taffy's own default, `static`, ignores them.
+    #[test]
+    fn test_view_without_position_is_relative_like_cc_ink() {
+        assert_eq!(
+            element! {
+                View(width: 4, height: 2, flex_direction: FlexDirection::Column) {
+                    View(top: 1, left: 1) {
+                        Text(content: "y")
+                    }
+                }
+            }
+            .to_string(),
+            "\n y\n",
+        );
+    }
+
     #[component]
     fn ViewClickApp(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         let mut system = hooks.use_context_mut::<SystemContext>();
