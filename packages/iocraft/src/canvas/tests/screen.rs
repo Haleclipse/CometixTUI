@@ -1592,3 +1592,36 @@ fn test_style_caches_invalidate_on_level_change() {
         );
     }
 }
+
+// Upstream #293: rectangle math must not overflow before it is clipped, for
+// root and subview coordinates alike.
+#[test]
+fn test_extreme_rectangles_clip_before_narrowing() {
+    let mut canvas = Canvas::new(2, 1);
+    assert_eq!(canvas.get_text(usize::MAX, 0, 1, 1), "");
+    assert_eq!(canvas.get_text(0, usize::MAX, 1, 2), "\n");
+    let mut view = canvas.subview_mut(0, 0, 0, 0, usize::MAX, usize::MAX);
+    view.set_text(0, 0, "ok", CanvasTextStyle::default());
+    view.set_background_color(0, 0, usize::MAX, usize::MAX, Color::Blue);
+    assert_eq!(view.get_text(0, 0, usize::MAX, 1), "ok");
+    assert_eq!(view.cell(1, 0).unwrap().background_color, Some(Color::Blue));
+    view.clear_text(isize::MAX, 0, usize::MAX, 1);
+    view.clear_region(isize::MAX, 0, usize::MAX, 1);
+    view.mark_no_select_region(isize::MAX, 0, usize::MAX, 1);
+    assert_eq!(view.get_text(0, 0, 2, 1), "ok");
+    let mut negative = canvas.subview_mut(isize::MIN, 0, 0, 0, 2, 1);
+    negative.set_background_color(isize::MIN, 0, usize::MAX, 1, Color::Red);
+    negative.set_text(isize::MIN, 0, "bad", CanvasTextStyle::default());
+    negative.set_overlay(isize::MIN, 0, StyleOverlay::inverse());
+    negative.declare_cursor(isize::MIN, 0, true);
+    negative.mark_soft_wrap_continuation(0, usize::MAX);
+    assert_eq!(
+        canvas.cell(0, 0).unwrap().background_color,
+        Some(Color::Blue)
+    );
+    assert_eq!(canvas.get_text(0, 0, 2, 1), "ok");
+    assert_eq!(
+        canvas.subview_mut(1, 0, 0, 0, 2, 1).cell(isize::MAX, 0),
+        None
+    );
+}

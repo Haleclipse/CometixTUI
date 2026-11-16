@@ -13,85 +13,60 @@ pub struct CanvasSubviewMut<'a> {
 }
 
 impl CanvasSubviewMut<'_> {
+    /// Translates a subview rectangle to absolute canvas coordinates, clipped
+    /// to the clip rect and the canvas. Computed in i128: neither the subview
+    /// origin plus an offset nor an extent cast from usize is guaranteed to fit
+    /// in isize, and wrapping either would move or invert the rectangle.
+    fn clipped_rect(&self, x: isize, y: isize, w: usize, h: usize) -> (usize, usize, usize, usize) {
+        let left = self.x as i128 + x as i128;
+        let top = self.y as i128 + y as i128;
+        let width = self.canvas.width() as i128;
+        let height = self.canvas.height() as i128;
+        let start_x = left.max(self.clip_x as i128).clamp(0, width);
+        let start_y = top.max(self.clip_y as i128).clamp(0, height);
+        let end_x = (left + w as i128)
+            .min(self.clip_x as i128 + self.clip_width as i128)
+            .clamp(start_x, width);
+        let end_y = (top + h as i128)
+            .min(self.clip_y as i128 + self.clip_height as i128)
+            .clamp(start_y, height);
+        (
+            start_x as usize,
+            start_y as usize,
+            (end_x - start_x) as usize,
+            (end_y - start_y) as usize,
+        )
+    }
+
     /// Returns a reference to a cell at the given **relative** subview position.
     ///
     /// Returns `None` if the resulting absolute position is out of bounds or
     /// outside the clip region.
     pub fn cell(&self, x: isize, y: isize) -> Option<&CanvasCell> {
-        let abs_x = self.x + x;
-        let abs_y = self.y + y;
-        if abs_x < self.clip_x
-            || abs_y < self.clip_y
-            || abs_x < 0
-            || abs_y < 0
-            || abs_x >= self.clip_x + self.clip_width as isize
-            || abs_y >= self.clip_y + self.clip_height as isize
-        {
+        let (x, y, w, h) = self.clipped_rect(x, y, 1, 1);
+        if w == 0 || h == 0 {
             return None;
         }
-        self.canvas.cell(abs_x as usize, abs_y as usize)
+        self.canvas.cell(x, y)
     }
 
     /// Extracts plain text from a rectangular region using **relative** subview
     /// coordinates. The region is clamped to the clip bounds.
     pub fn get_text(&self, x: isize, y: isize, w: usize, h: usize) -> String {
-        let mut left = self.x + x;
-        let mut top = self.y + y;
-        let mut right = left + w as isize;
-        let mut bottom = top + h as isize;
-
-        left = left.max(self.clip_x).max(0);
-        top = top.max(self.clip_y).max(0);
-        right = right.min(self.clip_x + self.clip_width as isize).max(0);
-        bottom = bottom.min(self.clip_y + self.clip_height as isize).max(0);
-
-        self.canvas.get_text(
-            left as _,
-            top as _,
-            (right - left).max(0) as _,
-            (bottom - top).max(0) as _,
-        )
+        let (x, y, w, h) = self.clipped_rect(x, y, w, h);
+        self.canvas.get_text(x, y, w, h)
     }
 
     /// Fills the region with the given color.
     pub fn set_background_color(&mut self, x: isize, y: isize, w: usize, h: usize, color: Color) {
-        let mut left = self.x + x;
-        let mut top = self.y + y;
-        let mut right = left + w as isize;
-        let mut bottom = top + h as isize;
-
-        left = left.max(self.clip_x).max(0);
-        top = top.max(self.clip_y).max(0);
-        right = right.min(self.clip_x + self.clip_width as isize).max(0);
-        bottom = bottom.min(self.clip_y + self.clip_height as isize).max(0);
-
-        self.canvas.set_background_color(
-            left as _,
-            top as _,
-            (right - left).max(0) as _,
-            (bottom - top).max(0) as _,
-            color,
-        );
+        let (x, y, w, h) = self.clipped_rect(x, y, w, h);
+        self.canvas.set_background_color(x, y, w, h, color);
     }
 
     /// Removes text from the region without touching overlay/damage metadata.
     pub fn clear_text(&mut self, x: isize, y: isize, w: usize, h: usize) {
-        let mut left = self.x + x;
-        let mut top = self.y + y;
-        let mut right = left + w as isize;
-        let mut bottom = top + h as isize;
-
-        left = left.max(self.clip_x).max(0);
-        top = top.max(self.clip_y).max(0);
-        right = right.min(self.clip_x + self.clip_width as isize).max(0);
-        bottom = bottom.min(self.clip_y + self.clip_height as isize).max(0);
-
-        self.canvas.clear_text(
-            left as _,
-            top as _,
-            (right - left).max(0) as _,
-            (bottom - top).max(0) as _,
-        );
+        let (x, y, w, h) = self.clipped_rect(x, y, w, h);
+        self.canvas.clear_text(x, y, w, h);
     }
 
     /// Clears cells/styles/hyperlinks/overlays in this subview and marks the
@@ -102,54 +77,29 @@ impl CanvasSubviewMut<'_> {
     /// relative to the subview and clipped to its clip rect before wide-glyph
     /// boundary repair and damage calculation are delegated to the root canvas.
     pub fn clear_region(&mut self, x: isize, y: isize, w: usize, h: usize) {
-        let mut left = self.x + x;
-        let mut top = self.y + y;
-        let mut right = left + w as isize;
-        let mut bottom = top + h as isize;
-
-        left = left.max(self.clip_x).max(0);
-        top = top.max(self.clip_y).max(0);
-        right = right.min(self.clip_x + self.clip_width as isize).max(0);
-        bottom = bottom.min(self.clip_y + self.clip_height as isize).max(0);
-
-        self.canvas.clear_region(
-            left as _,
-            top as _,
-            (right - left).max(0) as _,
-            (bottom - top).max(0) as _,
-        );
+        let (x, y, w, h) = self.clipped_rect(x, y, w, h);
+        self.canvas.clear_region(x, y, w, h);
     }
 
     /// Marks a rectangular region as excluded from fullscreen text selection.
     /// Coordinates are relative to the subview and clipped to the subview's clip bounds.
     pub fn mark_no_select_region(&mut self, x: isize, y: isize, w: usize, h: usize) {
-        let mut left = self.x + x;
-        let mut top = self.y + y;
-        let mut right = left + w as isize;
-        let mut bottom = top + h as isize;
-
-        left = left.max(self.clip_x).max(0);
-        top = top.max(self.clip_y).max(0);
-        right = right.min(self.clip_x + self.clip_width as isize).max(0);
-        bottom = bottom.min(self.clip_y + self.clip_height as isize).max(0);
-
-        self.canvas.mark_no_select_region(
-            left as _,
-            top as _,
-            (right - left).max(0) as _,
-            (bottom - top).max(0) as _,
-        );
+        let (x, y, w, h) = self.clipped_rect(x, y, w, h);
+        self.canvas.mark_no_select_region(x, y, w, h);
     }
 
     /// Marks a relative row as a soft-wrap continuation of the previous row.
     /// `prev_content_end` is relative to this subview and is translated to an
     /// absolute canvas column before being stored.
     pub fn mark_soft_wrap_continuation(&mut self, y: isize, prev_content_end: usize) {
-        let abs_y = self.y + y;
-        if abs_y < self.clip_y || abs_y < 0 || abs_y >= self.clip_y + self.clip_height as isize {
+        let abs_y = self.y as i128 + y as i128;
+        if abs_y < self.clip_y.max(0) as i128
+            || abs_y >= self.clip_y as i128 + self.clip_height as i128
+        {
             return;
         }
-        let abs_prev_content_end = (self.x + prev_content_end as isize).max(0) as usize;
+        let abs_prev_content_end =
+            (self.x as i128 + prev_content_end as i128).clamp(0, usize::MAX as i128) as usize;
         self.canvas
             .mark_soft_wrap_continuation(abs_y as usize, abs_prev_content_end);
     }
@@ -319,37 +269,21 @@ impl CanvasSubviewMut<'_> {
     /// Out-of-bounds or outside-clip positions are silently ignored.
     /// See [`Canvas::declare_cursor`].
     pub fn declare_cursor(&mut self, x: isize, y: isize, visible: bool) {
-        let abs_x = self.x + x;
-        let abs_y = self.y + y;
-        if abs_x < self.clip_x
-            || abs_y < self.clip_y
-            || abs_x < 0
-            || abs_y < 0
-            || abs_x >= self.clip_x + self.clip_width as isize
-            || abs_y >= self.clip_y + self.clip_height as isize
-        {
+        let (x, y, w, h) = self.clipped_rect(x, y, 1, 1);
+        if w == 0 || h == 0 {
             return;
         }
-        self.canvas
-            .declare_cursor(abs_x as usize, abs_y as usize, visible);
+        self.canvas.declare_cursor(x, y, visible);
     }
 
     /// Sets a style overlay on a cell at the given **relative** subview position.
     /// Out-of-bounds or outside-clip positions are silently ignored.
     pub fn set_overlay(&mut self, x: isize, y: isize, overlay: StyleOverlay) {
-        let abs_x = self.x + x;
-        let abs_y = self.y + y;
-        if abs_x < self.clip_x
-            || abs_y < self.clip_y
-            || abs_x < 0
-            || abs_y < 0
-            || abs_x >= self.clip_x + self.clip_width as isize
-            || abs_y >= self.clip_y + self.clip_height as isize
-        {
+        let (x, y, w, h) = self.clipped_rect(x, y, 1, 1);
+        if w == 0 || h == 0 {
             return;
         }
-        self.canvas
-            .set_overlay(abs_x as usize, abs_y as usize, overlay);
+        self.canvas.set_overlay(x, y, overlay);
     }
 
     /// Writes text to the region.
@@ -366,13 +300,25 @@ impl CanvasSubviewMut<'_> {
         style: CanvasTextStyle,
         hyperlink: Option<&str>,
     ) {
-        let x = self.x + x;
+        // An origin that leaves isize is outside every clip.
+        let Ok(x) = isize::try_from(self.x as i128 + x as i128) else {
+            return;
+        };
         let min_x = self.clip_x.max(0);
-        let max_x = self.clip_x + self.clip_width as isize - 1;
-        let min_y = self.clip_y.max(0);
-        let max_y = (self.clip_y + self.clip_height as isize).min(self.canvas.height() as _) - 1;
-        for (y, line) in (self.y + y..).zip(text.lines()) {
-            if y >= min_y && y <= max_y {
+        // Inclusive edges; the clip extents are usize, so compute in i128.
+        let max_x = ((self.clip_x as i128 + self.clip_width as i128)
+            .min(self.canvas.width() as i128)
+            - 1) as isize;
+        let min_y = self.clip_y.max(0) as i128;
+        let max_y =
+            (self.clip_y as i128 + self.clip_height as i128).min(self.canvas.height() as i128) - 1;
+        let top = self.y as i128 + y as i128;
+        for (offset, line) in text.lines().enumerate() {
+            let y = top + offset as i128;
+            if y > max_y {
+                break;
+            }
+            if y >= min_y {
                 self.canvas
                     .set_text_row_str_clipped(x, y as usize, min_x, max_x, line, style, hyperlink);
             }
