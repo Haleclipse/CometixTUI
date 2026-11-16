@@ -403,8 +403,7 @@ impl Hook for UseTerminalEventsImpl {
 
     fn post_component_draw(&mut self, drawer: &mut crate::ComponentDrawer) {
         if self.in_component {
-            self.component_location =
-                (drawer.canvas_position(), drawer.size(), drawer.clip_rect());
+            self.component_location = (drawer.canvas_position(), drawer.size(), drawer.clip_rect());
         }
     }
 }
@@ -474,12 +473,16 @@ mod tests {
         if total.get() >= 3 {
             system.exit();
         }
-        element!(Text(content: format!(
-            "resizes={} unwanted={} total={}",
-            resizes.get(),
-            unwanted.get(),
-            total.get()
-        )))
+        element!(
+            Text(
+                content: format!(
+                    "resizes={} unwanted={} total={}",
+                    resizes.get(),
+                    unwanted.get(),
+                    total.get()
+                ),
+            )
+        )
     }
 
     #[apply(test!)]

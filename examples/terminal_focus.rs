@@ -17,10 +17,7 @@ fn FocusProbe(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
     if state != TerminalFocusState::Unknown {
         system.exit();
     }
-    element!(Text(content: format!(
-        "terminal focused={} state={state:?}",
-        state.is_focused()
-    )))
+    element!(Text(content: format!("terminal focused={} state={state:?}", state.is_focused())))
 }
 
 fn render_with(event: TerminalEvent) -> Vec<String> {

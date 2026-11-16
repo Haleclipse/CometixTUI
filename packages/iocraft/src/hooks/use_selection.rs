@@ -941,11 +941,15 @@ mod tests {
             .background_color;
         let highlighted = background.is_some();
         let theme_bg = background == Some(selection.selection_bg_color());
-        element!(Text(content: format!(
-            "enabled={} has={} text={text:?} highlighted={highlighted} theme_bg={theme_bg}",
-            selection.is_enabled(),
-            hooks.use_has_selection()
-        )))
+        element!(
+            Text(
+                content: format!(
+                    "enabled={} has={} text={text:?} highlighted={highlighted} theme_bg={theme_bg}",
+                    selection.is_enabled(),
+                    hooks.use_has_selection()
+                ),
+            )
+        )
     }
 
     #[component]
@@ -1271,10 +1275,7 @@ mod tests {
         if !selection.copy_on_select_would_mutate() {
             system.exit();
         }
-        element!(Text(content: format!(
-            "pending={}",
-            selection.copy_on_select_would_mutate()
-        )))
+        element!(Text(content: format!("pending={}", selection.copy_on_select_would_mutate())))
     }
 
     #[test]

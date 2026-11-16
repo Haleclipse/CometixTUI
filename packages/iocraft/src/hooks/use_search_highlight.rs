@@ -365,11 +365,15 @@ mod tests {
     #[component]
     fn SearchHighlightConsumer(hooks: Hooks) -> impl Into<AnyElement<'static>> {
         let highlight = hooks.use_search_highlight();
-        element!(Text(content: format!(
-            "enabled={} query={:?}",
-            highlight.is_enabled(),
-            highlight.query()
-        )))
+        element!(
+            Text(
+                content: format!(
+                    "enabled={} query={:?}",
+                    highlight.is_enabled(),
+                    highlight.query()
+                ),
+            )
+        )
     }
 
     #[component]

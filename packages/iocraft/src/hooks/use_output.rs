@@ -1307,7 +1307,9 @@ mod tests {
                 .as_mut()
                 .poll(&mut core::task::Context::from_waker(&waker));
             drop(output);
-            sender.send(woken.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+            sender
+                .send(woken.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap();
         });
         assert!(
             receiver

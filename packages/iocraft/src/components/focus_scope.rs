@@ -164,7 +164,15 @@ mod tests {
     #[component]
     fn Item(mut hooks: Hooks, props: &ItemProps) -> impl Into<AnyElement<'static>> {
         let focus = hooks.use_focus(FocusOptions::default());
-        element!(Text(content: format!("{}{}", props.label, if focus.is_focused() { "*" } else { " " })))
+        element!(
+            Text(
+                content: format!(
+                    "{}{}",
+                    props.label,
+                    if focus.is_focused() { "*" } else { " " }
+                ),
+            )
+        )
     }
 
     #[component]
@@ -311,9 +319,15 @@ mod tests {
             auto_focus: false,
             is_active: enabled,
         });
-        element!(Text(content: format!(
-            "{}{}", props.label, if focus.is_focused() { "*" } else { " " }
-        )))
+        element!(
+            Text(
+                content: format!(
+                    "{}{}",
+                    props.label,
+                    if focus.is_focused() { "*" } else { " " }
+                ),
+            )
+        )
     }
 
     #[component]

@@ -5034,9 +5034,8 @@ fn test_synchronized_update_reports_a_failed_end() {
     );
 
     // The update's own error wins over the one ending it.
-    let failed = term.synchronized_update(|_| {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "frame failed"))
-    });
+    let failed = term
+        .synchronized_update(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "frame failed")));
     assert_eq!(
         failed.map_err(|err| err.kind()),
         Err(io::ErrorKind::InvalidData)
@@ -5045,7 +5044,8 @@ fn test_synchronized_update_reports_a_failed_end() {
     // The failed end left no update open: the next frame begins a fresh one.
     fail.store(false, Ordering::SeqCst);
     buf.lock().unwrap().clear();
-    term.synchronized_update(|term| term.write_all(b"next")).unwrap();
+    term.synchronized_update(|term| term.write_all(b"next"))
+        .unwrap();
     let output = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert!(output.starts_with("\x1b[?2026h"), "{output:?}");
     assert!(output.ends_with("\x1b[?2026l"), "{output:?}");

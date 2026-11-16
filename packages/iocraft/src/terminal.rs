@@ -706,7 +706,10 @@ impl<'a> Terminal<'a> {
         F: FnOnce(&mut Self) -> io::Result<()>,
     {
         let mut t = SynchronizedUpdate::begin(self);
-        let result = f(t.inner.as_deref_mut().expect("the guard is live until finish"));
+        let result = f(t
+            .inner
+            .as_deref_mut()
+            .expect("the guard is live until finish"));
         result.and(t.finish())
     }
 
