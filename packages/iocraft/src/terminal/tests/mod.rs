@@ -4974,3 +4974,79 @@ fn fullscreen_shrink_full_rewrite_skips_rows_below_the_screen() {
     fullscreen_shrink_feed(&mut vt, &bytes);
     assert_eq!(vt.line(3).text(), "old bottom");
 }
+
+/// Writes succeed until `fail` is set, then every write and flush errors, as
+/// when the terminal goes away mid-frame.
+#[derive(Clone, Default)]
+struct DisconnectableWriter {
+    buf: Arc<Mutex<Vec<u8>>>,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DisconnectableWriter {
+    fn check(&self) -> io::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "terminal gone"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Write for DisconnectableWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.check()?;
+        self.buf.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.check()
+    }
+}
+
+// Upstream #281: ending the synchronized update is where a buffered frame
+// reaches the terminal, so its failure must not be swallowed.
+#[test]
+fn test_synchronized_update_reports_a_failed_end() {
+    let dest = DisconnectableWriter::default();
+    let fail = dest.fail.clone();
+    let buf = dest.buf.clone();
+    let mut term = Terminal::new(
+        Box::new(dest),
+        Box::new(io::sink()),
+        Output::Stdout,
+        false,
+        false,
+    )
+    .unwrap();
+    term.synchronized_update_supported = true;
+
+    let ended = term.synchronized_update(|term| {
+        term.write_all(b"frame")?;
+        fail.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(
+        ended.map_err(|err| err.kind()),
+        Err(io::ErrorKind::BrokenPipe),
+        "the failed ESU write must be returned"
+    );
+
+    // The update's own error wins over the one ending it.
+    let failed = term.synchronized_update(|_| {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "frame failed"))
+    });
+    assert_eq!(
+        failed.map_err(|err| err.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+
+    // The failed end left no update open: the next frame begins a fresh one.
+    fail.store(false, Ordering::SeqCst);
+    buf.lock().unwrap().clear();
+    term.synchronized_update(|term| term.write_all(b"next")).unwrap();
+    let output = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(output.starts_with("\x1b[?2026h"), "{output:?}");
+    assert!(output.ends_with("\x1b[?2026l"), "{output:?}");
+}
