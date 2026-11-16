@@ -931,6 +931,9 @@ impl TerminalImpl for StdTerminal<'_> {
             let top_row = self.prev_canvas_top_row;
             let max_height = prev_for_diff.height().max(canvas.height());
             for y in 0..max_height {
+                if !self.fullscreen_row_on_screen(y) {
+                    break;
+                }
                 let start_col = if force_full_repaint || y >= canvas.height() {
                     Some(0)
                 } else {
@@ -1236,11 +1239,24 @@ impl<'a> StdTerminal<'a> {
         // scrolls the alt buffer, even when the canvas fills the viewport.
         self.dest.write_all(b"\x1b[0m")?;
         for y in 0..canvas.height() {
+            if !self.fullscreen_row_on_screen(y) {
+                break;
+            }
             self.dest
                 .queue(cursor::MoveTo(0, self.prev_canvas_top_row + y as u16))?;
             canvas.write_ansi_row_without_newline(y, &mut *self.dest)?;
         }
         Ok(())
+    }
+
+    /// Whether canvas row `y` lies on the screen. A canvas rendered before the
+    /// backend saw a shrink can be taller than the terminal, and CUP clamps a
+    /// row below the screen onto the last row, so writing or clearing it would
+    /// hit the visible bottom row instead.
+    fn fullscreen_row_on_screen(&self, y: usize) -> bool {
+        self.size.is_none_or(|(_, height)| {
+            usize::from(self.prev_canvas_top_row) + y < usize::from(height)
+        })
     }
 
     fn reset_retained_output_state(&mut self) {
