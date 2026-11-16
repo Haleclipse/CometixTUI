@@ -692,6 +692,38 @@ mod tests {
         assert_eq!(actual.last().map(String::as_str), Some("caught ctrl-c\n"));
     }
 
+    /// A Ctrl+C read in the same terminal poll as a Ctrl+Z that suspends and
+    /// resumes reaches the hooks before the default exit is decided.
+    #[apply(test!)]
+    async fn test_ctrl_c_can_be_consumed_when_a_resume_follows_in_the_same_read() {
+        let ctrl_c = TerminalEvent::Key(KeyEvent {
+            code: KeyCode::Char('c'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+        });
+        let ctrl_z = TerminalEvent::Key(KeyEvent {
+            code: KeyCode::Char('z'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+        });
+        let config = MockTerminalConfig::with_events(stream::iter(vec![ctrl_c, ctrl_z]))
+            .with_suspend_on_ctrl_z(true);
+        let (term, output) = crate::terminal::Terminal::mock(config);
+        let mut root = element!(CtrlCInterceptComponent);
+        let render_loop = async move {
+            let _ = crate::render::terminal_render_loop(&mut root, term, None, None).await;
+        };
+        let canvases = futures::future::join(render_loop, output.collect::<Vec<_>>());
+        let timeout = futures_timer::Delay::new(std::time::Duration::from_secs(2));
+        let futures::future::Either::Left(((_, canvases), _)) =
+            futures::future::select(Box::pin(canvases), Box::pin(timeout)).await
+        else {
+            panic!("render loop did not finish");
+        };
+        let actual = canvases.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(actual.last().map(String::as_str), Some("caught ctrl-c\n"));
+    }
+
     #[component]
     fn DirtyCtrlCObserverComponent(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         hooks.use_terminal_events(|_event| {});

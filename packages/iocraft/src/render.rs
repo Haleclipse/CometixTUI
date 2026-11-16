@@ -2217,9 +2217,20 @@ impl<'a> Tree<'a> {
             {
                 result?;
             }
-            // A Ctrl+C the select read has reached the hooks it woke: the
-            // select polls them before it returns. Decide its default exit
-            // now, before the poll below reads more input.
+            // A suspend or resume ends the terminal's wait in the poll that
+            // may also have dispatched a Ctrl+C, before the hooks saw it;
+            // leave its decision to the next round.
+            if term.take_resumed() {
+                term.reinitialize_after_resume()?;
+                prev_canvas = None;
+                prev_terminal_size = None;
+                continue;
+            }
+            // Otherwise a Ctrl+C the select read has reached the hooks it
+            // woke when the tree's side returned, which polls them. Decide
+            // its default exit now, before the poll below reads more input.
+            // (A resize that ends the terminal's wait in the same poll as a
+            // Ctrl+C still decides it early; that predates this order.)
             term.resolve_pending_ctrl_c();
             // `select` polls the tree first, so a tree that is already dirty
             // every time the loop waits would keep the terminal from ever
