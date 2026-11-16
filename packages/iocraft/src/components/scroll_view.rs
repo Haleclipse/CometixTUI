@@ -243,7 +243,7 @@ impl ScrollViewHandle {
             }
 
             inner.scroll_offset.set(clamp_offset_to_scroll_range(
-                inner.scroll_offset.get() + delta,
+                inner.scroll_offset.get().saturating_add(delta),
                 inner.content_height.get(),
                 inner.viewport_height.get(),
             ));
@@ -2136,7 +2136,7 @@ pub fn ScrollView<'a>(
                 );
                 let old_user_scrolled_up = user_scrolled_up.get();
                 let new_offset = clamp_offset_to_scroll_range(
-                    old_offset + delta,
+                    old_offset.saturating_add(delta),
                     content_height.get(),
                     vh.get(),
                 );
@@ -3907,5 +3907,63 @@ mod tests {
         // Scrollbar characters should not be present.
         assert!(!output.contains('\u{2502}')); // │
         assert!(!output.contains('\u{2503}')); // ┃
+    }
+
+    #[component]
+    fn LargeRelativeScrollApp(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+        let mut system = hooks.use_context_mut::<SystemContext>();
+        let mut done = hooks.use_state(|| false);
+        let handle = hooks.use_ref_default::<ScrollViewHandle>();
+        hooks.use_terminal_events({
+            let mut handle = handle;
+            move |event| {
+                if let TerminalEvent::Key(KeyEvent {
+                    code,
+                    kind: KeyEventKind::Press,
+                    ..
+                }) = event
+                {
+                    match code {
+                        KeyCode::Char('m') => {
+                            let mut handle = handle.write();
+                            handle.scroll_to(1);
+                            handle.scroll_by(i32::MAX);
+                        }
+                        KeyCode::Char('q') => done.set(true),
+                        _ => {}
+                    }
+                }
+            }
+        });
+        if done.get() {
+            system.exit();
+        }
+        let lines = (0..20)
+            .map(|i| format!("Line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        element! {
+            View(width: 20, height: 5) {
+                ScrollView(handle) {
+                    Text(content: lines)
+                }
+            }
+        }
+    }
+
+    // Upstream #308.
+    #[apply(test!)]
+    async fn test_scroll_view_handle_clamps_large_relative_scroll() {
+        let canvases: Vec<_> = element!(LargeRelativeScrollApp)
+            .mock_terminal_render_loop(MockTerminalConfig::with_events(stream::iter(vec![
+                TerminalEvent::Key(KeyEvent::new(KeyEventKind::Press, KeyCode::Char('m'))),
+                TerminalEvent::Key(KeyEvent::new(KeyEventKind::Press, KeyCode::Char('q'))),
+            ])))
+            .collect()
+            .await;
+        let output = canvases.last().unwrap().to_string();
+        assert!(output.contains("Line 15"), "{output:?}");
+        assert!(output.contains("Line 19"), "{output:?}");
+        assert!(!output.contains("Line 0"), "{output:?}");
     }
 }
