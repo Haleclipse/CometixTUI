@@ -522,9 +522,9 @@ impl<'a, 'b> TextDrawer<'a, 'b> {
             }
             if self.skip_leading_whitespace && !self.line_encountered_non_whitespace {
                 let to_skip = line
-                    .chars()
-                    .position(|c| !c.is_whitespace())
-                    .unwrap_or(line.len());
+                    .char_indices()
+                    .find(|(_, c)| !c.is_whitespace())
+                    .map_or(line.len(), |(offset, _)| offset);
                 let (whitespace, remaining) = line.split_at(to_skip);
                 self.x += crate::canvas::string_display_width_from_col(
                     whitespace,
@@ -1314,5 +1314,31 @@ mod tests {
             .to_string(),
             "789abcdef\n"
         );
+    }
+
+    // Upstream #270: aligned text skips its leading whitespace by byte offset,
+    // so a multi-byte space (em space, CJK ideographic space) must not be
+    // split mid-character.
+    #[test]
+    fn test_alignment_preserves_unicode_indentation() {
+        let actual = element! {
+            View(width: 12, flex_direction: FlexDirection::Column) {
+                Text(content: "\u{2003}hello", align: TextAlign::Right)
+                Text(content: "footer")
+            }
+        }
+        .to_string();
+        assert_eq!(actual, "       hello\nfooter\n");
+
+        let actual = element! {
+            View(width: 12, flex_direction: FlexDirection::Column) {
+                Text(content: "\u{3000}你好", align: TextAlign::Center)
+                Text(content: "footer")
+            }
+        }
+        .to_string();
+        // Width 6 centred in 12 starts at column 3; the 2-column space is
+        // skipped by advancing the cursor, leaving 你好 at column 5.
+        assert_eq!(actual, "     你好\nfooter\n");
     }
 }
