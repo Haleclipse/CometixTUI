@@ -1317,3 +1317,59 @@ fn test_negative_dimensions() {
     .to_string();
     assert_eq!(actual, "\n\n\n\n\n",);
 }
+
+/// Reports a change on every poll and re-arms its own wake, so its component
+/// is already dirty whenever the loop waits on it — what a producer that
+/// writes state faster than the loop turns over (a stream fed from another
+/// task) looks like to the render loop.
+struct EverChanging;
+
+impl Hook for EverChanging {
+    fn poll_change(
+        self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<()> {
+        cx.waker().wake_by_ref();
+        core::task::Poll::Ready(())
+    }
+}
+
+#[component]
+fn AlwaysDirty(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+    let mut system = hooks.use_context_mut::<SystemContext>();
+    hooks.use_hook(|| EverChanging);
+    let mut renders = hooks.use_ref(|| 0u32);
+    renders.set(renders.get() + 1);
+    let mut saw_key = hooks.use_state(|| false);
+    hooks.use_terminal_events(move |event| {
+        if matches!(event, TerminalEvent::Key(_)) {
+            saw_key.set(true);
+        }
+    });
+    if saw_key.get() || renders.get() > 200 {
+        system.exit();
+    }
+    element!(Text(content: if saw_key.get() { "key" } else { "idle" }))
+}
+
+// Upstream #311.
+#[apply(test!)]
+async fn test_terminal_input_is_polled_while_root_stays_dirty() {
+    let frames: Vec<_> = element!(AlwaysDirty)
+        .mock_terminal_render_loop(MockTerminalConfig::with_events(futures::stream::iter(
+            vec![TerminalEvent::Key(KeyEvent::new(
+                KeyEventKind::Press,
+                KeyCode::Char('x'),
+            ))],
+        )))
+        .collect()
+        .await;
+    assert_eq!(
+        frames
+            .last()
+            .expect("the render loop produced a frame")
+            .to_string(),
+        "key\n",
+        "terminal input was never polled while the root stayed dirty"
+    );
+}

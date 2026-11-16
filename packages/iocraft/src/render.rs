@@ -2210,6 +2210,14 @@ impl<'a> Tree<'a> {
             {
                 result?;
             }
+            // `select` polls the tree first, so a tree that is already dirty
+            // every time the loop waits would keep the terminal from ever
+            // reading input. One non-blocking poll drains whatever input is
+            // buffered; the throttle loop below is bounded by its timer and
+            // needs no such guard.
+            if let Some(result) = term.wait().now_or_never() {
+                result?;
+            }
             if term.take_resumed() {
                 term.reinitialize_after_resume()?;
                 prev_canvas = None;
