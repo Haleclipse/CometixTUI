@@ -632,6 +632,98 @@ mod tests {
         assert_eq!(actual, vec!["", "caught ctrl-c\n"]);
     }
 
+    /// Keeps the tree dirty for its first renders, as a scroll box settling
+    /// its viewport from layout does.
+    #[component]
+    fn DirtyForAFewRenders(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+        let mut renders = hooks.use_state(|| 0u32);
+        if renders.get() < 3 {
+            renders.set(renders.get() + 1);
+        }
+        element!(View)
+    }
+
+    #[component]
+    fn DirtyCtrlCInterceptComponent(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+        let mut system = hooks.use_context_mut::<SystemContext>();
+        let mut caught = hooks.use_state(|| false);
+        hooks.use_propagated_terminal_events(move |event| {
+            if matches!(
+                event.event(),
+                TerminalEvent::Key(KeyEvent {
+                    code: KeyCode::Char('c'),
+                    modifiers: KeyModifiers::CONTROL,
+                    kind: KeyEventKind::Press,
+                    ..
+                })
+            ) {
+                caught.set(true);
+                event.stop_propagation();
+            }
+        });
+
+        if caught.get() {
+            system.exit();
+            element!(Text(content:"caught ctrl-c")).into_any()
+        } else {
+            element!(View {
+                DirtyForAFewRenders
+            })
+            .into_any()
+        }
+    }
+
+    /// A Ctrl+C the loop reads while the tree is still dirty reaches the
+    /// hooks before the default exit is decided, as one read while it waits
+    /// does.
+    #[apply(test!)]
+    async fn test_ctrl_c_can_be_consumed_while_the_tree_stays_dirty() {
+        let canvases: Vec<_> = element!(DirtyCtrlCInterceptComponent)
+            .mock_terminal_render_loop(MockTerminalConfig::with_events(stream::iter(vec![
+                TerminalEvent::Key(KeyEvent {
+                    code: KeyCode::Char('c'),
+                    modifiers: KeyModifiers::CONTROL,
+                    kind: KeyEventKind::Press,
+                }),
+            ])))
+            .collect()
+            .await;
+        let actual = canvases.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(actual.last().map(String::as_str), Some("caught ctrl-c\n"));
+    }
+
+    #[component]
+    fn DirtyCtrlCObserverComponent(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
+        hooks.use_terminal_events(|_event| {});
+        element!(View {
+            DirtyForAFewRenders
+        })
+    }
+
+    /// The other side: a Ctrl+C no component consumes still exits when the
+    /// tree is dirty and the decision waits for the next select.
+    #[apply(test!)]
+    async fn test_unconsumed_ctrl_c_exits_while_the_tree_stays_dirty() {
+        let events = stream::once(async {
+            TerminalEvent::Key(KeyEvent {
+                code: KeyCode::Char('c'),
+                modifiers: KeyModifiers::CONTROL,
+                kind: KeyEventKind::Press,
+            })
+        })
+        .chain(stream::pending());
+        let mut root = element!(DirtyCtrlCObserverComponent);
+        let render_loop = root
+            .mock_terminal_render_loop(MockTerminalConfig::with_events(events))
+            .collect::<Vec<_>>();
+        let timeout = futures_timer::Delay::new(std::time::Duration::from_secs(1));
+        let result = futures::future::select(Box::pin(render_loop), Box::pin(timeout)).await;
+        assert!(
+            matches!(result, futures::future::Either::Left(_)),
+            "render loop did not exit on an unconsumed Ctrl+C"
+        );
+    }
+
     // Upstream #276 / #275.
     #[derive(Props)]
     struct ClippedMouseTargetProps {

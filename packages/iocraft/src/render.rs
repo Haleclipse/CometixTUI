@@ -2217,11 +2217,17 @@ impl<'a> Tree<'a> {
             {
                 result?;
             }
+            // A Ctrl+C the select read has reached the hooks it woke: the
+            // select polls them before it returns. Decide its default exit
+            // now, before the poll below reads more input.
+            term.resolve_pending_ctrl_c();
             // `select` polls the tree first, so a tree that is already dirty
             // every time the loop waits would keep the terminal from ever
             // reading input. One non-blocking poll drains whatever input is
             // buffered; the throttle loop below is bounded by its timer and
-            // needs no such guard.
+            // needs no such guard. A Ctrl+C read here has not reached any
+            // hook yet; it stays pending until the next select has polled
+            // them, so a component can still consume it.
             if let Some(result) = term.wait().now_or_never() {
                 result?;
             }
@@ -2231,10 +2237,10 @@ impl<'a> Tree<'a> {
                 prev_terminal_size = None;
                 continue;
             }
-            term.resolve_pending_ctrl_c();
             // Symmetric with the pre-select check: `system.exit()` during the
             // preceding render must not be missed when the component's wait
-            // resolves before the terminal's.
+            // resolves before the terminal's. A Ctrl+C no component listens
+            // for exits here, however it was read.
             if self.system_context.should_exit() || term.received_ctrl_c() {
                 break;
             }
