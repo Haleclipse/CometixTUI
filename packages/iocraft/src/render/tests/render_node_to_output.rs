@@ -2055,3 +2055,26 @@ fn test_renderer_dirty_tree_marks_ancestors_and_removes_subtrees() {
     assert!(tree.dirty_nodes().next().is_none());
     assert_eq!(tree.parent(&"sibling"), None);
 }
+
+// Upstream #277.
+#[test]
+fn test_large_horizontal_overflow_clip_keeps_visible_text() {
+    let canvas = element! {
+        View(width: 40000, height: 1, overflow: Overflow::Hidden) {
+            Text(content: "visible")
+        }
+    }
+    .render(None);
+    assert_eq!(canvas.get_text(0, 0, 7, 1), "visible");
+}
+
+#[test]
+fn test_large_vertical_overflow_clip_keeps_visible_text() {
+    let canvas = element! {
+        View(width: 1, height: 40000, overflow: Overflow::Hidden) {
+            Text(content: "v")
+        }
+    }
+    .render(None);
+    assert_eq!(canvas.get_text(0, 0, 1, 1), "v");
+}

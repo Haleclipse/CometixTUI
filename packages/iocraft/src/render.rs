@@ -1341,26 +1341,29 @@ impl ComponentDrawer<'_> {
         let old_clip_rect = self.clip_rect;
         let old_vertical_clip_active = self.vertical_clip_active;
         let layout = self.layout();
+        // The node size is a u16; it must not pass through i16, or a size
+        // past i16::MAX wraps negative and clips every child away.
+        let boundary = |coordinate: i64| coordinate.clamp(0, i64::from(u16::MAX)) as u16;
         if overflow.x != Overflow::Visible {
+            let x = i64::from(self.node_position.x);
             self.clip_rect.left = self
                 .clip_rect
                 .left
-                .max((self.node_position.x + layout.border.left as i16).max(0) as u16);
-            self.clip_rect.right = self.clip_rect.right.min(
-                (self.node_position.x + self.node_size.width as i16 - layout.border.right as i16)
-                    .max(0) as u16,
-            );
+                .max(boundary(x + i64::from(layout.border.left as i32)));
+            self.clip_rect.right = self.clip_rect.right.min(boundary(
+                x + i64::from(self.node_size.width) - i64::from(layout.border.right as i32),
+            ));
         }
         if overflow.y != Overflow::Visible {
             self.vertical_clip_active = true;
+            let y = i64::from(self.node_position.y);
             self.clip_rect.top = self
                 .clip_rect
                 .top
-                .max((self.node_position.y + layout.border.top as i16).max(0) as u16);
-            self.clip_rect.bottom = self.clip_rect.bottom.min(
-                (self.node_position.y + self.node_size.height as i16 - layout.border.bottom as i16)
-                    .max(0) as u16,
-            );
+                .max(boundary(y + i64::from(layout.border.top as i32)));
+            self.clip_rect.bottom = self.clip_rect.bottom.min(boundary(
+                y + i64::from(self.node_size.height) - i64::from(layout.border.bottom as i32),
+            ));
         }
         f(self);
         self.clip_rect = old_clip_rect;
