@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(handler)* `Handler` and `HandlerMut` take a result type, `HandlerMut<'a, T, R = ()>`, so a handler can return a value (a default handler returns `R::default()`); payloads no longer need `Clone`, `Send` or `Sync` to clone a `Handler` or convert it to a `HandlerMut`. (upstream #316, #297)
 - *(terminal)* support opt-in bracketed paste events in raw mode.
 - *(hooks)* `Hooks::request_poll` schedules one `poll_change` pass over the component's hooks after the current render. Custom hooks that change what they wait for during render (a timer that starts or changes period) must call it; `use_interval` does.
 - *(hooks)* `use_terminal_events_for` / `use_propagated_terminal_events_for` take a `TerminalEventInterest` (key, mouse, resize, focus, paste, response) and only receive those events; with `TerminalEventInterest::NONE` the hook holds no subscription. `TerminalEvents::set_interest` exposes the same to direct stream users. The terminal skips uninterested subscribers during dispatch — no clone, no queue entry, no wake. `View` now declares exactly what each of its five event hooks can act on, so a plain view costs nothing per keystroke; previously every view was woken and polled for every key.
@@ -34,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(render)* terminal input is polled even while the tree is dirty every time the loop waits on it; `select` polled the tree first, so a producer writing state faster than the loop turned over kept every key unread. (upstream #311)
+- *(render)* children of a node larger than 32767 cells are clipped correctly; the clip math passed the size through `i16`. (upstream #277)
+- *(hooks)* `use_local_terminal_events` ignores mouse events outside the component's visible area, ancestor clipping included, and computes local coordinates without `i16` overflow. (upstream #276, #275)
+- *(terminal)* fullscreen writes stop at the bottom of a shrunken terminal; a canvas rendered before the shrink had its off-screen rows clamped onto the last row, wiping the bottom border — in the diff and in the resize repaint alike. (upstream #310)
+- *(terminal)* a synchronized update whose end fails to reach the terminal returns that error instead of discarding it. (upstream #281)
+- *(hooks)* output handles format, wake and write with the queue unlocked, so a `Display` impl, a woken waiter or an acknowledgement can print through the same handles without deadlocking; unmount cancels pending acknowledgements outside the lock too. (upstream #279)
+- *(hooks)* `use_async_handler` tasks are cancelled when their component unmounts even if the handler is still held, and polled outside the queue lock so a task can invoke its own handler. (upstream #256, #263)
+- *(hooks)* `State` and `Ref` release their write lock before waking consumers or dropping a replaced value. (upstream #294, #299)
+- *(components)* centred or right-aligned `Text` starting with a multi-byte space (U+2003, U+3000) no longer panics. (upstream #270)
+- *(components)* `ScrollViewHandle::scroll_by` saturates instead of overflowing on extreme deltas. (upstream #308)
+- *(components)* `TextInput` edits on grapheme boundaries: arrows and Delete step whole clusters, Backspace removes one code point or a whole emoji sequence / CRLF, CRLF is one line break, a soft-wrapped row end is a cursor position of its own, and single-line paste turns every hard line break into a space. Its size now wakes the component when the draw phase finds it changed — the mount frame kept a width-zero wrap until the next event — and text ending in a hard break other than `\n` has a row for the cursor after it. AltGr characters are typed on Windows. (upstream #267, #233)
+- *(canvas)* rectangle and point operations clip in wide arithmetic, so extreme offsets and extents neither panic nor wrap around. (upstream #293)
 - *(render)* a row that turned blank was left on screen when the previous frame had restored it by retained blit: the copied rows were not marked written, and the inline diff skips rows unwritten in both frames as unchanged. A removed row's line, or the rows a whole-list replacement cleared, stayed visible until a full repaint. Blitted rows are now marked written, as CC Ink's `blitRegion` adds its rectangle to the damage its diff scans; `cells_row_mut` and `overlays_row_mut` mark the row themselves, so an unmarked row is blank by construction, and debug builds assert it on every skipped row. Row comparison short-circuits on a shared row allocation (`row_change_start`, `row_eq`) and borrows cells instead of cloning them, which keeps the extra scans cheap.
 
 - *(components)* `Text` truncation no longer replaces a line that fits with an ellipsis: `truncate_line` returned `…` for any single-column width before looking at the text, so an empty or one-column line measured 1×1 at width 1 and 0×0 at every other width.

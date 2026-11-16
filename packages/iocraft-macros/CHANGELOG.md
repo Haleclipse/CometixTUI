@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `#[iocraft(required)]` marks a property that `element!` must set, checked at compile time; `element!` now builds props through a generated builder. Props without required fields keep their struct's own `Default`. (upstream #228, #314)
+- the macros resolve a renamed `iocraft` dependency through `proc-macro-crate`, including the fork's CC Ink style shorthands. (upstream #301)
+
+### Fixed
+
+- props may use defaulted type and const generic parameters. (upstream #260)
+- `Self` in a prop field type still names the props struct inside the generated builder. (upstream #285)
+- Hooks lifetime errors from `#[component]` point at the `hooks` parameter. (upstream #240)
+
 ## [0.2.4](https://github.com/ccbrown/iocraft/compare/iocraft-macros-v0.2.3...iocraft-macros-v0.2.4) - 2026-04-18
 
 ### Fixed
