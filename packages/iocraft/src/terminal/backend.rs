@@ -1056,30 +1056,7 @@ impl TerminalImpl for StdTerminal<'_> {
                     true
                 }
                 std::cmp::Ordering::Greater => {
-                    // Lines within the previous canvas already exist in the
-                    // terminal and can be reached with MoveToNextLine (CSI E).
-                    // Lines beyond prev_height don't exist yet — we must emit
-                    // \r\n to create them, since CSI E won't extend the
-                    // scrollback when the cursor is at the bottom of the screen.
-                    let last_existing_line = prev_height.saturating_sub(1).max(current_y);
-                    if y <= last_existing_line {
-                        self.move_inline_to_next_line((y - current_y) as u16)?;
-                    } else {
-                        let move_to_last = last_existing_line.saturating_sub(current_y);
-                        if move_to_last > 0 {
-                            self.move_inline_to_next_line(move_to_last as u16)?;
-                        }
-                        let new_lines = y - last_existing_line;
-                        // New rows first re-occupy blank rows left by earlier
-                        // shrinks (the \r\n is a plain cursor move there — no
-                        // scrolling) before genuinely extending the screen.
-                        self.inline_bottom_gap = self
-                            .inline_bottom_gap
-                            .saturating_sub(new_lines.min(u16::MAX as usize) as u16);
-                        for _ in 0..new_lines {
-                            self.write_inline_newline()?;
-                        }
-                    }
+                    self.move_inline_down_to_line(current_y, y, prev_height)?;
                     true
                 }
                 std::cmp::Ordering::Equal => false,
@@ -1097,11 +1074,14 @@ impl TerminalImpl for StdTerminal<'_> {
             }
         }
 
-        // Reposition cursor to last row of new canvas.
+        // Reposition cursor to last row of new canvas. A growing canvas whose
+        // trailing rows are blank never visited them above (unchanged rows are
+        // skipped), so they may not exist in the terminal yet and must be
+        // created like any other new row.
         let target_y = new_height.saturating_sub(1);
         match target_y.cmp(&current_y) {
             std::cmp::Ordering::Greater => {
-                self.move_inline_to_next_line((target_y - current_y) as u16)?;
+                self.move_inline_down_to_line(current_y, target_y, prev_height)?;
             }
             std::cmp::Ordering::Less => {
                 self.move_inline_to_previous_line((current_y - target_y) as u16)?;
@@ -1491,6 +1471,40 @@ impl<'a> StdTerminal<'a> {
         Ok(())
     }
 
+    /// Moves the cursor down from canvas row `from` to row `to` of an inline
+    /// write. Rows the terminal already holds — the previous canvas's, and any
+    /// this write has created — are reached with MoveToNextLine (CSI E). Rows
+    /// past them do not exist yet and are created with CR LF: CSI E stops at
+    /// the screen bottom instead of scrolling, which would leave every later
+    /// relative move one row off. CC Ink's `log-update.ts` `renderFrameSlice`
+    /// advances to new rows with LF for the same reason.
+    fn move_inline_down_to_line(
+        &mut self,
+        from: usize,
+        to: usize,
+        prev_height: usize,
+    ) -> io::Result<()> {
+        let last_existing_line = prev_height.saturating_sub(1).max(from);
+        if to <= last_existing_line {
+            return self.move_inline_to_next_line((to - from) as u16);
+        }
+        let move_to_last = last_existing_line - from;
+        if move_to_last > 0 {
+            self.move_inline_to_next_line(move_to_last as u16)?;
+        }
+        let new_lines = to - last_existing_line;
+        // New rows first re-occupy blank rows left by earlier shrinks (the
+        // CR LF is a plain cursor move there — no scrolling) before genuinely
+        // extending the screen.
+        self.inline_bottom_gap = self
+            .inline_bottom_gap
+            .saturating_sub(new_lines.min(u16::MAX as usize) as u16);
+        for _ in 0..new_lines {
+            self.write_inline_newline()?;
+        }
+        Ok(())
+    }
+
     fn move_inline_to_column(&mut self, column: u16) -> io::Result<()> {
         self.resolve_inline_pending_wrap()?;
         self.dest.queue(cursor::MoveToColumn(column))?;
@@ -1562,24 +1576,7 @@ impl<'a> StdTerminal<'a> {
                     self.move_inline_to_previous_line((current_y - y) as u16)?;
                 }
                 std::cmp::Ordering::Greater => {
-                    let last_existing_line = prev_height.saturating_sub(1).max(current_y);
-                    if y <= last_existing_line {
-                        self.move_inline_to_next_line((y - current_y) as u16)?;
-                    } else {
-                        let move_to_last = last_existing_line.saturating_sub(current_y);
-                        if move_to_last > 0 {
-                            self.move_inline_to_next_line(move_to_last as u16)?;
-                        }
-                        let new_lines = y - last_existing_line;
-                        // Same gap bookkeeping as the row-diff writer: new rows
-                        // re-occupy blank shrink leftovers before scrolling.
-                        self.inline_bottom_gap = self
-                            .inline_bottom_gap
-                            .saturating_sub(new_lines.min(u16::MAX as usize) as u16);
-                        for _ in 0..new_lines {
-                            self.write_inline_newline()?;
-                        }
-                    }
+                    self.move_inline_down_to_line(current_y, y, prev_height)?;
                 }
                 std::cmp::Ordering::Equal => {
                     self.move_inline_to_column(0)?;
@@ -1599,7 +1596,7 @@ impl<'a> StdTerminal<'a> {
         let target_y = new_height.saturating_sub(1);
         match target_y.cmp(&current_y) {
             std::cmp::Ordering::Greater => {
-                self.move_inline_to_next_line((target_y - current_y) as u16)?;
+                self.move_inline_down_to_line(current_y, target_y, prev_height)?;
             }
             std::cmp::Ordering::Less => {
                 self.move_inline_to_previous_line((current_y - target_y) as u16)?;

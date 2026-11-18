@@ -3831,6 +3831,92 @@ fn test_inline_diff_growing_at_bottom_of_screen() {
     );
 }
 
+/// Writes `prev` on the last rows of a `vt_rows`-row VT (as an inline canvas
+/// that has reached the screen bottom), then the writer's output for each of
+/// `frames`, and returns the VT.
+fn feed_inline_frames_at_bottom(prev: &Canvas, frames: &[&Canvas], vt_rows: usize) -> avt::Vt {
+    let (dest, diff_buf) = new_test_writer();
+    let mut term = new_inline_term_with_size(
+        dest,
+        prev.height() as _,
+        (prev.width() as u16, vt_rows as u16),
+    );
+    let mut last = prev;
+    for frame in frames {
+        term.write_canvas(Some(last), frame).unwrap();
+        last = frame;
+    }
+
+    let mut setup = Vec::new();
+    for i in 0..vt_rows - prev.height() {
+        write!(setup, "line{i}\r\n").unwrap();
+    }
+    prev.write_ansi_without_final_newline(&mut setup).unwrap();
+    setup.extend_from_slice(&diff_buf.lock().unwrap());
+
+    let mut vt = avt::Vt::new(prev.width(), vt_rows);
+    vt.feed_str(&String::from_utf8(setup).unwrap());
+    vt
+}
+
+fn canvas_with_rows(width: usize, rows: &[&str]) -> Canvas {
+    let mut canvas = Canvas::new(width, rows.len());
+    for (y, text) in rows.iter().enumerate() {
+        if !text.is_empty() {
+            canvas.subview_mut(0, 0, 0, 0, width, rows.len()).set_text(
+                0,
+                y as isize,
+                text,
+                CanvasTextStyle::default(),
+            );
+        }
+    }
+    canvas
+}
+
+#[test]
+fn test_inline_diff_growing_at_bottom_creates_trailing_blank_rows() {
+    // A canvas that grows at the screen bottom by rows that are blank: the
+    // diff skips them as unchanged, so the final move to the new last row is
+    // the only thing that can create them. CSI E stops at the bottom instead
+    // of scrolling, which would leave the cursor one row above where the
+    // writer believes it is (CC Ink's log-update.ts creates new rows with LF).
+    let prev = canvas_with_rows(10, &["hello"]);
+    let next = canvas_with_rows(10, &["hello", "world", ""]);
+    let vt_rows = 5;
+    let vt = feed_inline_frames_at_bottom(&prev, &[&next], vt_rows);
+
+    assert_eq!(vt.line(vt_rows - 3).text(), "hello     ");
+    assert_eq!(vt.line(vt_rows - 2).text(), "world     ");
+    assert_eq!(vt.line(vt_rows - 1).text(), "          ");
+    assert_eq!(
+        vt.cursor().row,
+        vt_rows - 1,
+        "cursor on last row of new canvas"
+    );
+}
+
+#[test]
+fn test_inline_diff_shrink_after_growing_by_blank_rows_leaves_no_residue() {
+    // The next frame's relative moves start from where the writer believes
+    // the cursor is; an off-by-one from the growth above would clear the
+    // wrong rows and leave the old text behind for good.
+    let prev = canvas_with_rows(10, &["hello"]);
+    let grown = canvas_with_rows(10, &["hello", "world", ""]);
+    let shrunk = canvas_with_rows(10, &["hello"]);
+    let vt_rows = 5;
+    let vt = feed_inline_frames_at_bottom(&prev, &[&grown, &shrunk], vt_rows);
+
+    assert_eq!(vt.line(vt_rows - 3).text(), "hello     ");
+    assert_eq!(vt.line(vt_rows - 2).text(), "          ");
+    assert_eq!(vt.line(vt_rows - 1).text(), "          ");
+    assert_eq!(
+        vt.cursor().row,
+        vt_rows - 3,
+        "cursor on last row of new canvas"
+    );
+}
+
 #[test]
 fn test_inline_diff_identical_canvas_is_noop() {
     let mut canvas = Canvas::new(10, 2);

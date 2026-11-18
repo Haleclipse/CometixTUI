@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(terminal)* an inline canvas that grows past the screen bottom by trailing blank rows no longer leaves the writer one row off. The row diff skips unchanged rows, so those blank rows were reached only by the final move to the new last row, a MoveToNextLine (CSI E) that stops at the screen bottom instead of scrolling; every later relative move landed one row high, and a shrink cleared the wrong rows and left the old text on screen for good. Moves past the rows the terminal already holds now create them with CR LF, as CC Ink's `log-update.ts` advances to new rows with LF.
 - *(render)* terminal input is polled even while the tree is dirty every time the loop waits on it; `select` polled the tree first, so a producer writing state faster than the loop turned over kept every key unread. (upstream #311)
 - *(render)* children of a node larger than 32767 cells are clipped correctly; the clip math passed the size through `i16`. (upstream #277)
 - *(hooks)* `use_local_terminal_events` ignores mouse events outside the component's visible area, ancestor clipping included, and computes local coordinates without `i16` overflow. (upstream #276, #275)
